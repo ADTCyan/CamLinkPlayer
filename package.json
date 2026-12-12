@@ -1,6 +1,6 @@
 {
   "name": "camlink-player",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Ultra-low latency console & capture card monitor.",
   "main": "main.js",
   "scripts": {
@@ -38,8 +38,9 @@
     },
     "publish": [
       {
-        "provider": "generic",
-        "url": "https://camlinkplayer.com/update"
+        "provider": "github",
+        "owner": "kilerzhd",
+        "repo": "CamLinkPlayer"
       }
     ],
     "nsis": {

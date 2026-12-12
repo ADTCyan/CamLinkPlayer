@@ -67,9 +67,19 @@ const languageSelect = document.getElementById('language-select');
 const openCapturesBtn = document.getElementById('open-captures-btn');
 const updateBtn = document.getElementById('update-btn');
 const appVersionLabel = document.getElementById('app-version-label');
-const updateNotification = document.getElementById('update-notification');
-const updateMessage = document.getElementById('update-message');
-const updateActionBtn = document.getElementById('update-action-btn');
+
+// Update Modal Elements
+const updateModal = document.getElementById('update-modal');
+const updateModalTitle = document.getElementById('update-modal-title');
+const updateModalVersions = document.getElementById('update-modal-versions');
+const updateNotesBox = document.getElementById('update-notes-box');
+const updateProgressWrap = document.getElementById('update-progress-wrap');
+const updateProgressText = document.getElementById('update-progress-text');
+const updateProgressPct = document.getElementById('update-progress-pct');
+const updateProgressFill = document.getElementById('update-progress-fill');
+const updateLaterBtn = document.getElementById('update-later-btn');
+const updateConfirmBtn = document.getElementById('update-confirm-btn');
+const updateConfirmLabel = document.getElementById('update-confirm-label');
 
 // --- Resolution / FPS Presets ---
 const RESOLUTION_PRESETS = {
@@ -82,6 +92,8 @@ const RESOLUTION_PRESETS = {
 };
 
 // --- Application State ---
+let appSettings = {};
+let devicesInitialized = false;
 let currentLang = 'fr';
 let currentVideoStream = null;
 let currentAudioStream = null;
@@ -92,7 +104,7 @@ let isStartingStream = false;
 let isMuted = false;
 let isPinnedHud = false;
 let isAlwaysOnTop = false;
-let activeTab = null; // null = drawer closed (slim quick bar only)
+let activeTab = null;
 
 // Web Audio Low-Latency Graph
 let audioCtx = null;
@@ -100,6 +112,100 @@ let audioSourceNode = null;
 let audioDelayNode = null;
 let gainNode = null;
 let isDelayConnected = false;
+
+// --- Persistent Settings Helpers ---
+function persistSettings(patch, sync = false) {
+  appSettings = Object.assign(appSettings, patch);
+  if (sync) {
+    ipcRenderer.sendSync('save-settings-sync', patch);
+  } else {
+    ipcRenderer.send('save-settings', patch);
+  }
+}
+
+function getSelectedOptionLabel(selectEl) {
+  const opt = selectEl.options[selectEl.selectedIndex];
+  return opt && opt.value ? opt.text.trim() : '';
+}
+
+function persistSelectedSources(sync = false) {
+  if (!devicesInitialized) return;
+  const videoId = videoSelect.value || '';
+  const videoLabel = videoId ? getSelectedOptionLabel(videoSelect) : appSettings.videoDeviceLabel || '';
+
+  const audioId = audioSelect.value || 'none';
+  const isAudioNone = audioId === 'none';
+  const audioLabel = !isAudioNone ? getSelectedOptionLabel(audioSelect) : '';
+
+  const sinkId = audioOutputSelect.value || 'default';
+  const sinkLabel = sinkId !== 'default' ? getSelectedOptionLabel(audioOutputSelect) : '';
+
+  persistSettings(
+    {
+      videoDeviceId: videoId || appSettings.videoDeviceId || '',
+      videoDeviceLabel: videoLabel,
+      audioDeviceId: audioId,
+      audioDeviceLabel: audioLabel,
+      audioExplicitNone: isAudioNone,
+      audioOutputId: sinkId,
+      audioOutputLabel: sinkLabel
+    },
+    sync
+  );
+}
+
+function loadInitialSettings() {
+  const disk = ipcRenderer.sendSync('get-settings-sync') || {};
+
+  // One-time migration from legacy localStorage if settings.json hasn't stored values yet
+  const migrated = {};
+  if (!disk._migratedV121) {
+    const lsLang = localStorage.getItem('camlinkLanguage');
+    const lsVid = localStorage.getItem('camlinkVideoId');
+    const lsAud = localStorage.getItem('camlinkAudioId');
+    const lsSink = localStorage.getItem('camlinkAudioSinkId');
+    const lsPreset = localStorage.getItem('camlinkResPreset');
+    const lsEngine = localStorage.getItem('camlinkRenderMode');
+    const lsVol = localStorage.getItem('camlinkVolume');
+    const lsMute = localStorage.getItem('camlinkMuted');
+    const lsDelay = localStorage.getItem('camlinkAudioDelayV2');
+    const lsAspect = localStorage.getItem('camlinkAspectMode');
+    const lsFull = localStorage.getItem('camlinkFullRange');
+    const lsSharp = localStorage.getItem('camlinkSharpness');
+    const lsCon = localStorage.getItem('camlinkContrast');
+    const lsSat = localStorage.getItem('camlinkSaturation');
+    const lsBri = localStorage.getItem('camlinkBrightness');
+    const lsHud = localStorage.getItem('camlinkPinHud');
+    const lsTab = localStorage.getItem('camlinkOpenTab');
+
+    if (!disk.language && (lsLang === 'fr' || lsLang === 'en')) migrated.language = lsLang;
+    if (!disk.videoDeviceId && lsVid) migrated.videoDeviceId = lsVid;
+    if (!disk.audioDeviceId && lsAud) {
+      migrated.audioDeviceId = lsAud;
+      migrated.audioExplicitNone = lsAud === 'none';
+    }
+    if (disk.audioOutputId === 'default' && lsSink) migrated.audioOutputId = lsSink;
+    if (lsPreset && RESOLUTION_PRESETS[lsPreset] && disk.resolutionPreset === '1080p60') migrated.resolutionPreset = lsPreset;
+    if (lsEngine && disk.renderMode === 'webgl-direct') migrated.renderMode = lsEngine;
+    if (lsVol !== null && disk.volume === 100) migrated.volume = parseInt(lsVol, 10);
+    if (lsMute !== null && !disk.muted) migrated.muted = lsMute === 'true';
+    if (lsDelay !== null && disk.audioDelay === 0) migrated.audioDelay = parseInt(lsDelay, 10);
+    if (lsAspect && disk.aspectMode === 'contain') migrated.aspectMode = lsAspect;
+    if (lsFull !== null && !disk.fullRange) migrated.fullRange = lsFull === 'true';
+    if (lsSharp !== null && disk.sharpness === 0) migrated.sharpness = parseInt(lsSharp, 10);
+    if (lsCon !== null && disk.contrast === 100) migrated.contrast = parseInt(lsCon, 10);
+    if (lsSat !== null && disk.saturation === 100) migrated.saturation = parseInt(lsSat, 10);
+    if (lsBri !== null && disk.brightness === 0) migrated.brightness = parseInt(lsBri, 10);
+    if (lsHud !== null && !disk.pinHud) migrated.pinHud = lsHud === 'true';
+    if (lsTab && disk.openTab === 'closed') migrated.openTab = lsTab;
+    migrated._migratedV121 = true;
+  }
+
+  appSettings = Object.assign({}, disk, migrated);
+  if (Object.keys(migrated).length > 0) {
+    persistSettings(migrated, true);
+  }
+}
 
 // Instantiate Dual Low-Latency Render Engine
 const renderEngine = new LowLatencyRenderEngine({
@@ -109,6 +215,7 @@ const renderEngine = new LowLatencyRenderEngine({
   onFallback: () => {
     const t = translations[currentLang];
     renderModeSelect.value = 'native-video';
+    persistSettings({ renderMode: 'native-video' });
     showToast(t.toastFallbackNative, 'info');
   }
 });
@@ -116,75 +223,78 @@ const renderEngine = new LowLatencyRenderEngine({
 // --- Initialization ---
 async function init() {
   try {
+    loadInitialSettings();
+
     // 1. Language
-    const savedLang = localStorage.getItem('camlinkLanguage');
-    if (savedLang === 'en' || savedLang === 'fr') {
-      currentLang = savedLang;
+    if (appSettings.language === 'en' || appSettings.language === 'fr') {
+      currentLang = appSettings.language;
     } else {
       const sys = navigator.language.split('-')[0];
-      if (sys === 'en' || sys === 'fr') currentLang = sys;
+      currentLang = sys === 'en' ? 'en' : 'fr';
+      persistSettings({ language: currentLang });
     }
     languageSelect.value = currentLang;
 
-    // 2. Audio & Delay Settings (Default delay is now 0ms for minimum latency!)
-    const savedDelay = localStorage.getItem('camlinkAudioDelayV2');
-    const delayVal = savedDelay !== null ? parseInt(savedDelay, 10) : 0;
+    // 2. Audio & Delay Settings
+    const delayVal = typeof appSettings.audioDelay === 'number' ? appSettings.audioDelay : 0;
     delaySlider.value = delayVal;
     delayValText.textContent = `${delayVal} ms`;
 
-    const savedVolume = localStorage.getItem('camlinkVolume');
-    if (savedVolume !== null) {
-      volumeSlider.value = savedVolume;
-      volumeValText.textContent = `${savedVolume}%`;
-    }
+    const volVal = typeof appSettings.volume === 'number' ? appSettings.volume : 100;
+    volumeSlider.value = volVal;
+    volumeValText.textContent = `${volVal}%`;
 
-    isMuted = localStorage.getItem('camlinkMuted') === 'true';
+    isMuted = Boolean(appSettings.muted);
     syncMuteUI();
 
     // 3. Render Engine & Resolution Preset
-    const savedRenderMode = localStorage.getItem('camlinkRenderMode') || 'webgl-direct';
+    const savedRenderMode = appSettings.renderMode || 'webgl-direct';
     renderModeSelect.value = savedRenderMode;
 
-    const savedResPreset = localStorage.getItem('camlinkResPreset') || '1080p60';
+    const savedResPreset = appSettings.resolutionPreset || '1080p60';
     if (RESOLUTION_PRESETS[savedResPreset]) {
       resolutionPresetSelect.value = savedResPreset;
     }
 
     // 4. Image & Aspect Settings
-    const savedAspect = localStorage.getItem('camlinkAspectMode') || 'contain';
+    const savedAspect = appSettings.aspectMode || 'contain';
     aspectModeSelect.value = savedAspect;
     renderEngine.setAspectMode(savedAspect);
 
     loadImageSettings();
 
-    // 5. Pinned HUD & Drawer State
-    isPinnedHud = localStorage.getItem('camlinkPinHud') === 'true';
+    // 5. Pinned HUD, Always-on-Top & Drawer State
+    isPinnedHud = Boolean(appSettings.pinHud);
     hudToggleBtn.classList.toggle('active', isPinnedHud);
     updateHudVisibility();
 
-    const savedDrawerTab = localStorage.getItem('camlinkOpenTab');
-    if (savedDrawerTab && savedDrawerTab !== 'closed') {
-      setActiveTab(savedDrawerTab, false);
+    isAlwaysOnTop = Boolean(appSettings.alwaysOnTop);
+    pinWindowBtn.classList.toggle('active', isAlwaysOnTop);
+
+    if (appSettings.openTab && appSettings.openTab !== 'closed') {
+      setActiveTab(appSettings.openTab, false);
     } else {
       setActiveTab(null, false);
     }
 
-    // 6. Query main process version & window state
-    ipcRenderer.invoke('get-app-info').then((info) => {
-      if (info && info.version) {
-        appVersionLabel.textContent = `v${info.version}`;
-      }
-      if (info && info.isAlwaysOnTop) {
-        isAlwaysOnTop = true;
-        pinWindowBtn.classList.add('active');
-      }
-    }).catch(() => {});
+    // 6. Query main process version & live window state
+    ipcRenderer
+      .invoke('get-app-info')
+      .then((info) => {
+        if (info && info.version) {
+          appVersionLabel.textContent = `v${info.version}`;
+        }
+        if (info && typeof info.isAlwaysOnTop === 'boolean') {
+          isAlwaysOnTop = info.isAlwaysOnTop;
+          pinWindowBtn.classList.toggle('active', isAlwaysOnTop);
+        }
+      })
+      .catch(() => {});
 
-    // 7. Fast Device Enumeration (avoids opening & closing webcam unnecessarily!)
-    let devices = await navigator.mediaDevices.enumerateDevices();
+    // 7. Fast Device Enumeration
+    const devices = await navigator.mediaDevices.enumerateDevices();
     const hasLabels = devices.some((d) => d.label && d.label.trim().length > 0);
     if (!hasLabels) {
-      // First-time OS permission prompt only if device labels are masked
       await navigator.mediaDevices
         .getUserMedia({ video: true, audio: false })
         .then((s) => s.getTracks().forEach((tr) => tr.stop()))
@@ -198,7 +308,6 @@ async function init() {
     if (videoSelect.value) {
       await startStream();
     } else {
-      // Open Sources tab automatically if no device is selected
       setActiveTab('latency', false);
     }
   } catch (err) {
@@ -207,11 +316,11 @@ async function init() {
 }
 
 function loadImageSettings() {
-  const fullRange = localStorage.getItem('camlinkFullRange') === 'true';
-  const sharpness = parseInt(localStorage.getItem('camlinkSharpness') || '0', 10);
-  const contrast = parseInt(localStorage.getItem('camlinkContrast') || '100', 10);
-  const saturation = parseInt(localStorage.getItem('camlinkSaturation') || '100', 10);
-  const brightness = parseInt(localStorage.getItem('camlinkBrightness') || '0', 10);
+  const fullRange = Boolean(appSettings.fullRange);
+  const sharpness = typeof appSettings.sharpness === 'number' ? appSettings.sharpness : 0;
+  const contrast = typeof appSettings.contrast === 'number' ? appSettings.contrast : 100;
+  const saturation = typeof appSettings.saturation === 'number' ? appSettings.saturation : 100;
+  const brightness = typeof appSettings.brightness === 'number' ? appSettings.brightness : 0;
 
   fullRangeToggle.checked = fullRange;
   sharpnessSlider.value = sharpness;
@@ -242,13 +351,44 @@ function applyImageParamsFromControls() {
   });
 }
 
-// --- Device Enumeration ---
+// --- Reliable Device Matching (by ID first, then by exact hardware Label!) ---
+function selectOptionByIdOrLabel(selectEl, targetId, targetLabel) {
+  const opts = Array.from(selectEl.options);
+  if (targetId) {
+    const byId = opts.find((o) => o.value === targetId);
+    if (byId) {
+      selectEl.value = byId.value;
+      return true;
+    }
+  }
+  if (targetLabel) {
+    const norm = targetLabel.trim().toLowerCase();
+    const byLabel = opts.find((o) => o.value && o.value !== 'none' && o.text.trim().toLowerCase() === norm);
+    if (byLabel) {
+      selectEl.value = byLabel.value;
+      return true;
+    }
+  }
+  return false;
+}
+
 async function getDevices() {
   try {
     const deviceInfos = await navigator.mediaDevices.enumerateDevices();
-    const prevVideo = videoSelect.value || localStorage.getItem('camlinkVideoId');
-    const prevAudio = audioSelect.value || localStorage.getItem('camlinkAudioId');
-    const prevSink = audioOutputSelect.value || localStorage.getItem('camlinkAudioSinkId') || 'default';
+
+    // Only read current DOM select values AFTER initial device list has been populated once!
+    // Otherwise initial placeholder values ('none' / 'default') would overwrite saved settings!
+    const targetVideoId = devicesInitialized ? (videoSelect.value || appSettings.videoDeviceId) : appSettings.videoDeviceId;
+    const targetVideoLabel = appSettings.videoDeviceLabel || '';
+
+    const targetAudioId = devicesInitialized ? audioSelect.value : appSettings.audioDeviceId;
+    const targetAudioLabel = appSettings.audioDeviceLabel || '';
+    const explicitAudioNone = devicesInitialized
+      ? audioSelect.value === 'none'
+      : Boolean(appSettings.audioExplicitNone || appSettings.audioDeviceId === 'none');
+
+    const targetSinkId = devicesInitialized ? audioOutputSelect.value : (appSettings.audioOutputId || 'default');
+    const targetSinkLabel = appSettings.audioOutputLabel || '';
 
     videoSelect.innerHTML = '';
     audioSelect.innerHTML = '';
@@ -276,50 +416,68 @@ async function getDevices() {
       }
     });
 
-    autoSelectCaptureCard();
+    // 1. Restore Video Source (or auto-detect capture card if none matched)
+    const matchedVideo = selectOptionByIdOrLabel(videoSelect, targetVideoId, targetVideoLabel);
+    if (!matchedVideo) {
+      autoSelectCaptureVideo();
+    }
 
-    if (prevVideo && Array.from(videoSelect.options).some((o) => o.value === prevVideo)) {
-      videoSelect.value = prevVideo;
+    // 2. Restore Audio Input Source
+    if (explicitAudioNone) {
+      audioSelect.value = 'none';
+    } else {
+      const matchedAudio = selectOptionByIdOrLabel(audioSelect, targetAudioId, targetAudioLabel);
+      if (!matchedAudio) {
+        autoSelectCaptureAudio();
+      }
     }
-    if (prevAudio && Array.from(audioSelect.options).some((o) => o.value === prevAudio)) {
-      audioSelect.value = prevAudio;
+
+    // 3. Restore Audio Output Sink
+    if (targetSinkId === 'default' && !targetSinkLabel) {
+      audioOutputSelect.value = 'default';
+    } else {
+      const matchedSink = selectOptionByIdOrLabel(audioOutputSelect, targetSinkId, targetSinkLabel);
+      if (!matchedSink) {
+        audioOutputSelect.value = 'default';
+      }
     }
-    if (prevSink && Array.from(audioOutputSelect.options).some((o) => o.value === prevSink)) {
-      audioOutputSelect.value = prevSink;
-    }
+
+    devicesInitialized = true;
   } catch (err) {
     console.error('Error enumerating devices:', err);
   }
 }
 
-function autoSelectCaptureCard() {
-  const captureKeywords = [
-    'cam link',
-    'camlink',
-    'ugreen',
-    'usb video',
-    'usb3',
-    'hdmi',
-    'capture',
-    'ms2109',
-    'ms2130',
-    'elgato',
-    'avermedia',
-    'shadowcast',
-    'fhd'
-  ];
+const CAPTURE_KEYWORDS = [
+  'cam link',
+  'camlink',
+  'ugreen',
+  'usb video',
+  'usb3',
+  'hdmi',
+  'capture',
+  'ms2109',
+  'ms2130',
+  'elgato',
+  'avermedia',
+  'shadowcast',
+  'fhd'
+];
 
+function autoSelectCaptureVideo() {
   for (const option of videoSelect.options) {
     const label = option.text.toLowerCase();
-    if (captureKeywords.some((kw) => label.includes(kw))) {
+    if (CAPTURE_KEYWORDS.some((kw) => label.includes(kw))) {
       videoSelect.value = option.value;
       break;
     }
   }
+}
 
+function autoSelectCaptureAudio() {
   for (const option of audioSelect.options) {
     const label = option.text.toLowerCase();
-    if (captureKeywords.some((kw) => label.includes(kw))) {
+    if (CAPTURE_KEYWORDS.some((kw) => label.includes(kw))) {
       audioSelect.value = option.value;
       break;
     }
@@ -336,7 +494,6 @@ function buildVideoConstraints(deviceId, presetKey) {
       width: preset.width,
       height: preset.height,
       frameRate: preset.frameRate,
-      // CRITICAL: Prevents Chromium from software-cropping/rescaling frames!
       resizeMode: 'none'
     }
   };
@@ -358,11 +515,12 @@ async function startStream() {
 
   isStartingStream = true;
 
-  // Save selections
-  localStorage.setItem('camlinkVideoId', videoSource);
-  localStorage.setItem('camlinkAudioId', audioSource);
-  localStorage.setItem('camlinkResPreset', presetKey);
-  localStorage.setItem('camlinkRenderMode', renderMode);
+  // Persist selected devices (ID + Label) and stream configuration
+  persistSelectedSources();
+  persistSettings({
+    resolutionPreset: presetKey,
+    renderMode
+  });
 
   stopStreamsOnly();
 
@@ -371,7 +529,6 @@ async function startStream() {
     try {
       stream = await navigator.mediaDevices.getUserMedia(buildVideoConstraints(videoSource, presetKey));
     } catch (constraintErr) {
-      // Fallback if capture card doesn't support exact 720p/120fps constraint
       if (constraintErr.name === 'OverconstrainedError') {
         console.warn('Preset overconstrained, falling back to native ideal constraints:', constraintErr);
         stream = await navigator.mediaDevices.getUserMedia({
@@ -392,7 +549,6 @@ async function startStream() {
 
     currentVideoStream = stream;
 
-    // Monitor unexpected USB unplug
     const videoTrack = currentVideoStream.getVideoTracks()[0];
     if (videoTrack) {
       videoTrack.addEventListener('ended', () => {
@@ -400,10 +556,8 @@ async function startStream() {
       });
     }
 
-    // Start low-latency render engine ('webgl-direct' or 'native-video')
     const activeEngine = await renderEngine.start(currentVideoStream, renderMode);
 
-    // Seed initial HUD resolution from hardware track settings immediately
     if (videoTrack && videoTrack.getSettings) {
       const s = videoTrack.getSettings();
       if (s.width && s.height) {
@@ -413,9 +567,8 @@ async function startStream() {
         hudFps.textContent = `${Math.round(s.frameRate)} FPS`;
       }
     }
-    hudEngine.textContent = activeEngine === 'webgl-direct' ? 'WebGL Direct' : 'Direct Video';
+    hudEngine.textContent = activeEngine === 'webgl-direct' ? '⚡ WebGL Direct' : '🖥️ Direct Video';
 
-    // Setup zero-latency WebAudio pipeline separately from video
     if (audioSource && audioSource !== 'none') {
       await startAudioPipeline(audioSource);
     } else {
@@ -469,7 +622,6 @@ async function startAudioPipeline(audioDeviceId) {
       });
     }
 
-    // Apply selected output sink (headset / speakers) if supported
     const sinkId = audioOutputSelect.value;
     if (sinkId && typeof audioCtx.setSinkId === 'function') {
       try {
@@ -506,7 +658,6 @@ function wireAudioRouting(delayMs) {
   try { gainNode.disconnect(); } catch (_) {}
 
   if (delayMs <= 0) {
-    // True Zero-Delay Bypass: skip DelayNode completely when sync offset is 0ms!
     audioSourceNode.connect(gainNode);
     gainNode.connect(audioCtx.destination);
     isDelayConnected = false;
@@ -593,13 +744,13 @@ function updateHudVisibility() {
   telemetryHud.classList.toggle('hidden', !shouldShow);
 }
 
-// --- OSD Drawer, Tabs & Idle Auto-Hide (DirectFlip Safe!) ---
+// --- OSD Drawer, Tabs & Idle Auto-Hide ---
 function setActiveTab(tabName, persist = true) {
   if (!tabName || activeTab === tabName) {
     activeTab = null;
     osdDrawer.classList.add('collapsed');
     tabButtons.forEach((btn) => btn.classList.remove('active'));
-    if (persist) localStorage.setItem('camlinkOpenTab', 'closed');
+    if (persist) persistSettings({ openTab: 'closed' });
     return;
   }
 
@@ -614,18 +765,17 @@ function setActiveTab(tabName, persist = true) {
     pane.classList.toggle('active', pane.id === `tab-${tabName}`);
   });
 
-  if (persist) localStorage.setItem('camlinkOpenTab', tabName);
+  if (persist) persistSettings({ openTab: tabName });
 }
 
 function hideUI() {
   if (!isPlaying) return;
+  if (!updateModal.classList.contains('hidden')) return;
   uiOverlay.classList.remove('visible');
   uiOverlay.classList.add('hidden-osd');
   document.body.classList.add('hide-cursor');
   updateHudVisibility();
 
-  // After 220ms fade-out, apply visibility:hidden so Chromium completely drops
-  // the OSD compositor layer and promotes the game feed to Hardware DirectFlip!
   clearTimeout(hideVisibilityTimer);
   hideVisibilityTimer = setTimeout(() => {
     if (uiOverlay.classList.contains('hidden-osd')) {
@@ -647,7 +797,6 @@ function resetIdleTimer() {
   showUI();
   clearTimeout(idleTimer);
   if (isPlaying) {
-    // Keep OSD open slightly longer if user has a settings drawer expanded
     const timeoutMs = activeTab ? 4500 : 2200;
     idleTimer = setTimeout(hideUI, timeoutMs);
   }
@@ -696,7 +845,7 @@ function syncMuteUI() {
 
 function toggleMute(forceState = null, notify = false) {
   isMuted = typeof forceState === 'boolean' ? forceState : !isMuted;
-  localStorage.setItem('camlinkMuted', isMuted);
+  persistSettings({ muted: isMuted });
   syncMuteUI();
 
   if (audioCtx && gainNode) {
@@ -714,7 +863,7 @@ function adjustVolume(delta) {
   newVal = Math.max(0, Math.min(100, newVal));
   volumeSlider.value = newVal;
   volumeValText.textContent = `${newVal}%`;
-  localStorage.setItem('camlinkVolume', newVal);
+  persistSettings({ volume: newVal });
 
   if (newVal > 0 && isMuted) {
     toggleMute(false, false);
@@ -756,6 +905,7 @@ async function takeScreenshot() {
 async function toggleAlwaysOnTop() {
   const t = translations[currentLang];
   isAlwaysOnTop = await ipcRenderer.invoke('toggle-always-on-top');
+  appSettings.alwaysOnTop = isAlwaysOnTop;
   pinWindowBtn.classList.toggle('active', isAlwaysOnTop);
   showToast(isAlwaysOnTop ? t.toastPinnedOn : t.toastPinnedOff, 'info', 1600);
 }
@@ -763,7 +913,7 @@ async function toggleAlwaysOnTop() {
 function togglePinnedHud() {
   const t = translations[currentLang];
   isPinnedHud = !isPinnedHud;
-  localStorage.setItem('camlinkPinHud', isPinnedHud);
+  persistSettings({ pinHud: isPinnedHud });
   hudToggleBtn.classList.toggle('active', isPinnedHud);
   updateHudVisibility();
   showToast(isPinnedHud ? t.toastHudPinned : t.toastHudAuto, 'info', 1600);
@@ -818,23 +968,25 @@ refreshDevicesBtn.addEventListener('click', async () => {
   showToast(t.toastDevicesRefreshed, 'info', 1500);
 });
 
-// Auto-apply source, preset & render mode changes immediately!
+// Persist source selections immediately whenever changed, even if stream isn't playing yet!
 videoSelect.addEventListener('change', () => {
+  persistSelectedSources();
   if (videoSelect.value) startStream();
 });
 
 audioSelect.addEventListener('change', () => {
+  persistSelectedSources();
   if (isPlaying) startStream();
 });
 
 resolutionPresetSelect.addEventListener('change', () => {
-  localStorage.setItem('camlinkResPreset', resolutionPresetSelect.value);
+  persistSettings({ resolutionPreset: resolutionPresetSelect.value });
   if (isPlaying) startStream();
 });
 
 renderModeSelect.addEventListener('change', async () => {
   const nextMode = renderModeSelect.value;
-  localStorage.setItem('camlinkRenderMode', nextMode);
+  persistSettings({ renderMode: nextMode });
   if (isPlaying && currentVideoStream) {
     const active = await renderEngine.start(currentVideoStream, nextMode);
     hudEngine.textContent = active === 'webgl-direct' ? '⚡ WebGL Direct' : '🖥️ Direct Video';
@@ -842,8 +994,8 @@ renderModeSelect.addEventListener('change', async () => {
 });
 
 audioOutputSelect.addEventListener('change', async () => {
+  persistSelectedSources();
   const sinkId = audioOutputSelect.value;
-  localStorage.setItem('camlinkAudioSinkId', sinkId);
   if (audioCtx && typeof audioCtx.setSinkId === 'function') {
     try {
       await audioCtx.setSinkId(sinkId === 'default' ? '' : sinkId);
@@ -855,11 +1007,11 @@ audioOutputSelect.addEventListener('change', async () => {
 });
 
 volumeSlider.addEventListener('input', (e) => {
-  const val = e.target.value;
+  const val = parseInt(e.target.value, 10);
   volumeValText.textContent = `${val}%`;
-  localStorage.setItem('camlinkVolume', val);
+  persistSettings({ volume: val });
   if (gainNode && !isMuted) {
-    gainNode.gain.value = parseInt(val, 10) / 100.0;
+    gainNode.gain.value = val / 100.0;
   }
 });
 
@@ -874,7 +1026,7 @@ quickMuteBtn.addEventListener('click', () => {
 delaySlider.addEventListener('input', (e) => {
   const ms = parseInt(e.target.value, 10);
   delayValText.textContent = `${ms} ms`;
-  localStorage.setItem('camlinkAudioDelayV2', ms);
+  persistSettings({ audioDelay: ms });
 
   if (audioCtx && audioSourceNode) {
     if ((ms === 0 && isDelayConnected) || (ms > 0 && !isDelayConnected)) {
@@ -897,37 +1049,40 @@ delayPresetBtns.forEach((btn) => {
 // Image & Aspect Controls
 aspectModeSelect.addEventListener('change', () => {
   const mode = aspectModeSelect.value;
-  localStorage.setItem('camlinkAspectMode', mode);
+  persistSettings({ aspectMode: mode });
   renderEngine.setAspectMode(mode);
 });
 
 fullRangeToggle.addEventListener('change', () => {
-  localStorage.setItem('camlinkFullRange', fullRangeToggle.checked);
+  persistSettings({ fullRange: fullRangeToggle.checked });
   applyImageParamsFromControls();
 });
 
 sharpnessSlider.addEventListener('input', () => {
-  sharpnessValText.textContent = `${sharpnessSlider.value}%`;
-  localStorage.setItem('camlinkSharpness', sharpnessSlider.value);
+  const val = parseInt(sharpnessSlider.value, 10);
+  sharpnessValText.textContent = `${val}%`;
+  persistSettings({ sharpness: val });
   applyImageParamsFromControls();
 });
 
 contrastSlider.addEventListener('input', () => {
-  contrastValText.textContent = `${contrastSlider.value}%`;
-  localStorage.setItem('camlinkContrast', contrastSlider.value);
+  const val = parseInt(contrastSlider.value, 10);
+  contrastValText.textContent = `${val}%`;
+  persistSettings({ contrast: val });
   applyImageParamsFromControls();
 });
 
 saturationSlider.addEventListener('input', () => {
-  saturationValText.textContent = `${saturationSlider.value}%`;
-  localStorage.setItem('camlinkSaturation', saturationSlider.value);
+  const val = parseInt(saturationSlider.value, 10);
+  saturationValText.textContent = `${val}%`;
+  persistSettings({ saturation: val });
   applyImageParamsFromControls();
 });
 
 brightnessSlider.addEventListener('input', () => {
   const val = parseInt(brightnessSlider.value, 10);
   brightnessValText.textContent = `${val > 0 ? '+' : ''}${val}%`;
-  localStorage.setItem('camlinkBrightness', val);
+  persistSettings({ brightness: val });
   applyImageParamsFromControls();
 });
 
@@ -942,11 +1097,13 @@ resetImageBtn.addEventListener('click', () => {
   brightnessSlider.value = 0;
   brightnessValText.textContent = '0%';
 
-  localStorage.setItem('camlinkFullRange', 'false');
-  localStorage.setItem('camlinkSharpness', '0');
-  localStorage.setItem('camlinkContrast', '100');
-  localStorage.setItem('camlinkSaturation', '100');
-  localStorage.setItem('camlinkBrightness', '0');
+  persistSettings({
+    fullRange: false,
+    sharpness: 0,
+    contrast: 100,
+    saturation: 100,
+    brightness: 0
+  });
   applyImageParamsFromControls();
 });
 
@@ -961,20 +1118,73 @@ ipcRenderer.on('fullscreen-state', (_e, isFs) => {
   fullscreenBtn.classList.toggle('active', isFs);
 });
 
-// Double-click on video surface toggles fullscreen (ignore clicks inside OSD)
 videoContainer.addEventListener('dblclick', (e) => {
-  if (uiOverlay.contains(e.target)) return;
+  if (uiOverlay.contains(e.target) || updateModal.contains(e.target)) return;
   ipcRenderer.send('toggle-fullscreen');
 });
 
 languageSelect.addEventListener('change', (e) => {
   currentLang = e.target.value;
-  localStorage.setItem('camlinkLanguage', currentLang);
+  persistSettings({ language: currentLang });
   updateUI();
 });
 
 // Auto-updater UI handlers
+let pendingUpdateInfo = null;
+
+function formatReleaseNotes(rawNotes) {
+  if (!rawNotes) return '';
+  return rawNotes
+    .replace(/^#+\s*/gm, '')
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .trim();
+}
+
+function openUpdateModal(info) {
+  const t = translations[currentLang];
+  pendingUpdateInfo = info;
+
+  showUI();
+  updateModalTitle.textContent = `CamLink Player v${info.version}`;
+  updateModalVersions.textContent = `v${info.currentVersion}  ➔  v${info.version}`;
+
+  const cleanedNotes = formatReleaseNotes(info.notes);
+  if (cleanedNotes) {
+    updateNotesBox.textContent = cleanedNotes;
+    updateNotesBox.classList.remove('hidden');
+  } else {
+    updateNotesBox.classList.add('hidden');
+  }
+
+  updateProgressWrap.classList.add('hidden');
+  updateProgressFill.style.width = '0%';
+  updateProgressPct.textContent = '0%';
+  updateConfirmBtn.disabled = false;
+  updateLaterBtn.disabled = false;
+  updateConfirmLabel.textContent = t.updateInstallNow;
+
+  updateModal.classList.remove('hidden');
+}
+
+updateLaterBtn.addEventListener('click', () => {
+  updateModal.classList.add('hidden');
+  resetIdleTimer();
+});
+
+updateConfirmBtn.addEventListener('click', () => {
+  const t = translations[currentLang];
+  updateConfirmBtn.disabled = true;
+  updateProgressWrap.classList.remove('hidden');
+  updateProgressText.textContent = t.updateStartingDownload;
+  ipcRenderer.send('download-update');
+});
+
 updateBtn.addEventListener('click', () => {
+  if (pendingUpdateInfo) {
+    openUpdateModal(pendingUpdateInfo);
+    return;
+  }
   ipcRenderer.send('check-for-update');
 });
 
@@ -986,41 +1196,66 @@ ipcRenderer.on('update-status', (_event, status, info) => {
       updateBtn.disabled = true;
       updateBtn.textContent = t.loading;
       break;
+
     case 'available':
-      updateNotification.classList.remove('hidden');
-      updateMessage.textContent = t.updateAvailable;
-      updateActionBtn.textContent = t.download;
-      updateActionBtn.classList.remove('hidden');
-      updateActionBtn.disabled = false;
-      updateActionBtn.onclick = () => {
-        ipcRenderer.send('download-update');
-        updateActionBtn.disabled = true;
-      };
+      updateBtn.disabled = false;
+      updateBtn.textContent = `${t.updateAvailableShort} (v${info.version})`;
+      openUpdateModal(info);
       break;
+
     case 'not-available':
       updateBtn.disabled = false;
       updateBtn.textContent = t.noUpdate;
+      if (info && info.isManual) {
+        showToast(`${t.toastAlreadyUpToDate} (v${info.currentVersion})`, 'success', 2800);
+      }
       setTimeout(() => {
-        updateBtn.textContent = t.updateCheck;
+        if (!pendingUpdateInfo) updateBtn.textContent = t.updateCheck;
       }, 3000);
       break;
-    case 'downloading':
-      updateMessage.textContent = `${t.updateDownloading}${Math.round(info)}%`;
-      updateActionBtn.classList.add('hidden');
+
+    case 'downloading': {
+      const pct = info && typeof info.percent === 'number' ? Math.round(info.percent) : 0;
+      const dl = info && info.downloadedMB ? info.downloadedMB : '0.0';
+      const tot = info && info.totalMB ? info.totalMB : '?';
+      updateProgressWrap.classList.remove('hidden');
+      updateProgressFill.style.width = `${pct}%`;
+      updateProgressPct.textContent = `${pct}%`;
+      updateProgressText.textContent = `${t.updateDownloading}${dl} / ${tot} MB`;
+      updateConfirmLabel.textContent = `${pct}%`;
       break;
+    }
+
     case 'downloaded':
-      updateMessage.textContent = t.updateDownloaded;
-      updateActionBtn.classList.remove('hidden');
-      updateActionBtn.disabled = false;
-      updateActionBtn.textContent = t.install;
-      updateActionBtn.onclick = () => ipcRenderer.send('install-update');
+      updateProgressFill.style.width = '100%';
+      updateProgressPct.textContent = '100%';
+      updateProgressText.textContent = t.updateDownloaded;
+      updateConfirmLabel.textContent = t.updateInstalling;
+      updateLaterBtn.disabled = true;
       break;
+
+    case 'installing':
+      updateProgressText.textContent = t.updateLaunchingInstaller;
+      updateConfirmLabel.textContent = t.updateInstalling;
+      updateLaterBtn.disabled = true;
+      break;
+
+    case 'download-error':
+      updateConfirmBtn.disabled = false;
+      updateLaterBtn.disabled = false;
+      updateConfirmLabel.textContent = t.updateRetry;
+      updateProgressText.textContent = t.updateDownloadFailed;
+      showToast(t.updateDownloadFailed, 'error', 4500, t.openGitHub, () => {
+        ipcRenderer.send('open-release-page');
+      });
+      break;
+
     case 'error':
       updateBtn.disabled = false;
-      updateBtn.textContent = t.updateError;
-      setTimeout(() => {
-        updateBtn.textContent = t.updateCheck;
-      }, 4000);
+      updateBtn.textContent = t.updateCheck;
+      if (info && info.isManual) {
+        showToast(t.toastUpdateCheckFailed, 'warn', 3500);
+      }
       break;
   }
 });
@@ -1033,6 +1268,31 @@ navigator.mediaDevices.addEventListener('devicechange', async () => {
   }
 });
 
+// Atomic flush of all settings & sources right when closing the window!
+window.addEventListener('beforeunload', () => {
+  persistSelectedSources(true);
+  persistSettings(
+    {
+      language: currentLang,
+      resolutionPreset: resolutionPresetSelect.value,
+      renderMode: renderModeSelect.value,
+      volume: parseInt(volumeSlider.value, 10),
+      muted: isMuted,
+      audioDelay: parseInt(delaySlider.value, 10),
+      aspectMode: aspectModeSelect.value,
+      fullRange: fullRangeToggle.checked,
+      sharpness: parseInt(sharpnessSlider.value, 10),
+      contrast: parseInt(contrastSlider.value, 10),
+      saturation: parseInt(saturationSlider.value, 10),
+      brightness: parseInt(brightnessSlider.value, 10),
+      pinHud: isPinnedHud,
+      alwaysOnTop: isAlwaysOnTop,
+      openTab: activeTab || 'closed'
+    },
+    true
+  );
+});
+
 // Keyboard Shortcuts
 function handleKeyDown(e) {
   if (e.target.tagName === 'SELECT') return;
@@ -1043,7 +1303,9 @@ function handleKeyDown(e) {
       ipcRenderer.send('toggle-fullscreen');
       break;
     case 'escape':
-      if (activeTab) {
+      if (!updateModal.classList.contains('hidden') && !updateLaterBtn.disabled) {
+        updateModal.classList.add('hidden');
+      } else if (activeTab) {
         setActiveTab(null);
       } else {
         ipcRenderer.send('exit-fullscreen');

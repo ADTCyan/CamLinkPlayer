@@ -27,7 +27,7 @@
                     <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
                         <polygon points="6 4 20 12 6 20 6 4"></polygon>
                     </svg>
-                    <span data-i18n="start">Démarrer le flux</span>
+                    <span data-i18n="start">Démarrer</span>
                 </button>
             </div>
         </div>
@@ -53,10 +53,39 @@
         <!-- Top-Right Non-Intrusive Toast Stack -->
         <div id="toast-container"></div>
 
-        <!-- Update Notification Pill -->
-        <div id="update-notification" class="update-banner hidden">
-            <span id="update-message"></span>
-            <button id="update-action-btn" class="mini-btn"></button>
+        <!-- Standard Software Update Prompt Modal -->
+        <div id="update-modal" class="update-modal-backdrop hidden">
+            <div class="update-modal-card">
+                <div class="update-modal-header">
+                    <span class="update-pill" data-i18n="updateBadge">MISE À JOUR DISPONIBLE</span>
+                    <h3 id="update-modal-title">CamLink Player</h3>
+                    <p id="update-modal-versions" class="update-version-compare"></p>
+                </div>
+
+                <div id="update-notes-box" class="update-notes-box hidden"></div>
+
+                <div id="update-progress-wrap" class="update-progress-wrap hidden">
+                    <div class="update-progress-meta">
+                        <span id="update-progress-text" data-i18n="updateDownloading">Téléchargement...</span>
+                        <span id="update-progress-pct" class="val-pill">0%</span>
+                    </div>
+                    <div class="update-progress-track">
+                        <div id="update-progress-fill" class="update-progress-fill"></div>
+                    </div>
+                </div>
+
+                <div class="update-modal-actions">
+                    <button id="update-later-btn" class="ghost-btn" data-i18n="updateLater">Plus tard</button>
+                    <button id="update-confirm-btn" class="primary-btn">
+                        <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2.2" fill="none">
+                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                            <polyline points="7 10 12 15 17 10"></polyline>
+                            <line x1="12" y1="15" x2="12" y2="3"></line>
+                        </svg>
+                        <span id="update-confirm-label" data-i18n="updateInstallNow">Télécharger et installer</span>
+                    </button>
+                </div>
+            </div>
         </div>
 
         <!-- Gaming Monitor Bottom OSD (Zero backdrop-filter for Hardware DirectFlip compatibility) -->
@@ -242,7 +271,7 @@
                         <div class="system-actions">
                             <button id="open-captures-btn" class="ghost-btn" data-i18n="openCaptures">Dossier Captures</button>
                             <button id="update-btn" class="ghost-btn" data-i18n="updateCheck">Mises à jour</button>
-                            <span id="app-version-label" class="version-tag">v1.2.0</span>
+                            <span id="app-version-label" class="version-tag">v1.2.1</span>
                         </div>
                     </div>
 
@@ -274,27 +303,27 @@
                 </div>
 
                 <div class="dock-tabs">
-                    <button class="tab-btn" data-tab="latency">
+                    <button class="tab-btn" data-tab="latency" data-i18n-title="tabLatency" title="Flux & Latence">
                         <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none">
                             <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
                         </svg>
                         <span data-i18n="tabLatency">Flux & Latence</span>
                     </button>
-                    <button class="tab-btn" data-tab="audio">
+                    <button class="tab-btn" data-tab="audio" data-i18n-title="tabAudio" title="Audio">
                         <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none">
                             <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
                             <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
                         </svg>
                         <span data-i18n="tabAudio">Audio</span>
                     </button>
-                    <button class="tab-btn" data-tab="image">
+                    <button class="tab-btn" data-tab="image" data-i18n-title="tabImage" title="Image">
                         <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none">
                             <circle cx="12" cy="12" r="5"></circle>
                             <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"></path>
                         </svg>
                         <span data-i18n="tabImage">Image</span>
                     </button>
-                    <button class="tab-btn" data-tab="system">
+                    <button class="tab-btn" data-tab="system" data-i18n-title="tabSystem" title="Système">
                         <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none">
                             <circle cx="12" cy="12" r="3"></circle>
                             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
