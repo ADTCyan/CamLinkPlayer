@@ -36,8 +36,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $exePath = (Resolve-Path "target\x86_64-pc-windows-msvc\release\camlink-player.exe").Path
           Copy-Item $exePath "dist\CamLinkPlayer-windows-x64.exe"
+          $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) {
+            choco install nsis -y --no-progress
+          }
           $outFile = Join-Path (Resolve-Path "dist").Path "CamLinkPlayer-Setup-${version}.exe"
-          makensis "/DAPP_VERSION=${version}" "/DEXE_PATH=${exePath}" "/DOUT_FILE=${outFile}" "packaging\windows\installer.nsi"
+          & $makensis "/DAPP_VERSION=${version}" "/DEXE_PATH=${exePath}" "/DOUT_FILE=${outFile}" "packaging\windows\installer.nsi"
 
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
