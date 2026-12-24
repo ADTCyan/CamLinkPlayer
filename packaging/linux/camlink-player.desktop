@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=CamLink Player
+Comment=Ultra-low latency console & HDMI capture card monitor
+Exec=/usr/bin/camlink-player
+Icon=camlink-player
+Terminal=false
+Categories=AudioVideo;Video;
+StartupNotify=true

@@ -1,0 +1,159 @@
+use crate::config::ResolutionPreset;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+#[cfg(windows)]
+mod mf_windows;
+#[cfg(target_os = "linux")]
+mod v4l2_linux;
+
+pub const CAPTURE_KEYWORDS: &[&str] = &[
+    "cam link",
+    "camlink",
+    "ugreen",
+    "usb video",
+    "usb3",
+    "hdmi",
+    "capture",
+    "ms2109",
+    "ms2130",
+    "elgato",
+    "avermedia",
+    "shadowcast",
+    "fhd",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoDevice {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct VideoTelemetry {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+    pub frame_time_ms: f32,
+}
+
+pub struct SharedFrame {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+    pub frame_id: u64,
+    pub telemetry: VideoTelemetry,
+    pub error: Option<String>,
+    pub disconnected: bool,
+}
+
+impl Default for SharedFrame {
+    fn default() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            bgra: Vec::new(),
+            frame_id: 0,
+            telemetry: VideoTelemetry::default(),
+            error: None,
+            disconnected: false,
+        }
+    }
+}
+
+pub struct VideoCapture {
+    stop_flag: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    pub shared: Arc<Mutex<SharedFrame>>,
+}
+
+impl VideoCapture {
+    pub fn new() -> Self {
+        Self {
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            worker: None,
+            shared: Arc::new(Mutex::new(SharedFrame::default())),
+        }
+    }
+
+    pub fn enumerate_devices() -> Vec<VideoDevice> {
+        #[cfg(windows)]
+        {
+            mf_windows::enumerate_video_devices()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            v4l2_linux::enumerate_video_devices()
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            Vec::new()
+        }
+    }
+
+    pub fn auto_pick_capture_device(devices: &[VideoDevice]) -> Option<&VideoDevice> {
+        devices.iter().find(|d| {
+            let lower = d.label.to_lowercase();
+            CAPTURE_KEYWORDS.iter().any(|kw| lower.contains(kw))
+        })
+    }
+
+    pub fn start(&mut self, device_id: String, preset: ResolutionPreset, ctx: egui::Context) {
+        self.stop();
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        self.stop_flag = Arc::clone(&stop_flag);
+
+        {
+            let mut s = self.shared.lock().unwrap();
+            s.error = None;
+            s.disconnected = false;
+            s.telemetry = VideoTelemetry::default();
+        }
+
+        let shared = Arc::clone(&self.shared);
+        let handle = std::thread::Builder::new()
+            .name("camlink-video".into())
+            .spawn(move || {
+                #[cfg(windows)]
+                mf_windows::run_capture_loop(device_id, preset, stop_flag, shared, ctx);
+
+                #[cfg(target_os = "linux")]
+                v4l2_linux::run_capture_loop(device_id, preset, stop_flag, shared, ctx);
+
+                #[cfg(not(any(windows, target_os = "linux")))]
+                {
+                    let _ = (device_id, preset, stop_flag, ctx);
+                    let mut s = shared.lock().unwrap();
+                    s.error = Some("Video capture unsupported on this platform.".into());
+                }
+            })
+            .ok();
+
+        self.worker = handle;
+    }
+
+    pub fn stop(&mut self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+
+    pub fn snapshot_bgra(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let s = self.shared.lock().unwrap();
+        if s.width > 0 && s.height > 0 && s.bgra.len() >= (s.width as usize * s.height as usize * 4)
+        {
+            Some((s.width, s.height, s.bgra.clone()))
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for VideoCapture {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}

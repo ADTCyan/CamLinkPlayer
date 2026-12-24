@@ -1,6 +1,7 @@
-node_modules/
-dist/
-installer/
-.DS_Store
+/target
+/dist
+Cargo.lock
+*.exe
+*.pdb
 *.log
-package-lock.json
+.DS_Store
