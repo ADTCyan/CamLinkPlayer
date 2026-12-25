@@ -1,6 +1,6 @@
 # CamLink Player
 
-**Ultra-low latency console and HDMI capture card monitor for Windows and Linux — written in native Rust.**
+**Ultra-low latency console and HDMI capture card monitor for Windows, macOS, and Linux — written in native Rust.**
 
 CamLink Player lets you play PS5, Nintendo Switch, Xbox, or any HDMI source directly on your PC monitor through a USB capture card (Elgato Cam Link, Ugreen, AverMedia, MS2109/MS2130, ShadowCast, etc.).
 
@@ -13,13 +13,16 @@ Rewritten from scratch in **native Rust** for **v2.0.0** (no Electron or Chromiu
 Download the latest release from the [**Releases**](https://github.com/ADTCyan/CamLinkPlayer/releases/latest) page:
 
 ### Windows (x64)
-- **Installer (recommended)**: `CamLinkPlayer-Setup-2.0.0.exe` — bilingual EN/FR setup wizard, Start Menu and Desktop shortcuts, integrated Windows uninstaller.
+- **Installer (recommended)**: `CamLinkPlayer-Setup-2.0.1.exe` — bilingual EN/FR setup wizard, Start Menu and Desktop shortcuts, integrated Windows uninstaller.
 - **Portable**: `CamLinkPlayer-windows-x64.exe` — standalone executable, no installation required.
+
+### macOS (Apple Silicon)
+- **Disk image (`.dmg`)**: `CamLinkPlayer-2.0.1-macos.dmg` — drag **CamLink Player** to your `Applications` folder.
 
 ### Linux (Debian / Ubuntu x64)
 - **`.deb` package**:
   ```bash
-  sudo apt install ./camlink-player_2.0.0_amd64.deb
+  sudo apt install ./camlink-player_2.0.1_amd64.deb
   ```
 - **Standalone binary**: `camlink-player-linux-x64` (`chmod +x camlink-player-linux-x64 && ./camlink-player-linux-x64`).
 

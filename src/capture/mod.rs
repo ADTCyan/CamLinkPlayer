@@ -1,4 +1,3 @@
-use crate::config::ResolutionPreset;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -7,6 +6,8 @@ use std::thread::JoinHandle;
 mod mf_windows;
 #[cfg(target_os = "linux")]
 mod v4l2_linux;
+#[cfg(target_os = "macos")]
+mod avf_macos;
 
 pub const CAPTURE_KEYWORDS: &[&str] = &[
     "cam link",
@@ -23,6 +24,21 @@ pub const CAPTURE_KEYWORDS: &[&str] = &[
     "shadowcast",
     "fhd",
 ];
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PixelFormat {
+    Bgra,
+    Yuy2,
+    Nv12,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CaptureMode {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoDevice {
@@ -41,9 +57,11 @@ pub struct VideoTelemetry {
 pub struct SharedFrame {
     pub width: u32,
     pub height: u32,
-    pub bgra: Vec<u8>,
+    pub format: PixelFormat,
+    pub data: Vec<u8>,
     pub frame_id: u64,
     pub telemetry: VideoTelemetry,
+    pub supported_modes: Vec<CaptureMode>,
     pub error: Option<String>,
     pub disconnected: bool,
 }
@@ -53,9 +71,11 @@ impl Default for SharedFrame {
         Self {
             width: 0,
             height: 0,
-            bgra: Vec::new(),
+            format: PixelFormat::Bgra,
+            data: Vec::new(),
             frame_id: 0,
             telemetry: VideoTelemetry::default(),
+            supported_modes: Vec::new(),
             error: None,
             disconnected: false,
         }
@@ -86,7 +106,11 @@ impl VideoCapture {
         {
             v4l2_linux::enumerate_video_devices()
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(target_os = "macos")]
+        {
+            avf_macos::enumerate_video_devices()
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
             Vec::new()
         }
@@ -99,7 +123,12 @@ impl VideoCapture {
         })
     }
 
-    pub fn start(&mut self, device_id: String, preset: ResolutionPreset, ctx: egui::Context) {
+    pub fn start(
+        &mut self,
+        device_id: String,
+        target_dims: Option<(u32, u32, u32)>,
+        ctx: egui::Context,
+    ) {
         self.stop();
 
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -117,14 +146,17 @@ impl VideoCapture {
             .name("camlink-video".into())
             .spawn(move || {
                 #[cfg(windows)]
-                mf_windows::run_capture_loop(device_id, preset, stop_flag, shared, ctx);
+                mf_windows::run_capture_loop(device_id, target_dims, stop_flag, shared, ctx);
 
                 #[cfg(target_os = "linux")]
-                v4l2_linux::run_capture_loop(device_id, preset, stop_flag, shared, ctx);
+                v4l2_linux::run_capture_loop(device_id, target_dims, stop_flag, shared, ctx);
 
-                #[cfg(not(any(windows, target_os = "linux")))]
+                #[cfg(target_os = "macos")]
+                avf_macos::run_capture_loop(device_id, target_dims, stop_flag, shared, ctx);
+
+                #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
                 {
-                    let _ = (device_id, preset, stop_flag, ctx);
+                    let _ = (device_id, target_dims, stop_flag, ctx);
                     let mut s = shared.lock().unwrap();
                     s.error = Some("Video capture unsupported on this platform.".into());
                 }
@@ -141,11 +173,10 @@ impl VideoCapture {
         }
     }
 
-    pub fn snapshot_bgra(&self) -> Option<(u32, u32, Vec<u8>)> {
+    pub fn snapshot_frame(&self) -> Option<(u32, u32, PixelFormat, Vec<u8>)> {
         let s = self.shared.lock().unwrap();
-        if s.width > 0 && s.height > 0 && s.bgra.len() >= (s.width as usize * s.height as usize * 4)
-        {
-            Some((s.width, s.height, s.bgra.clone()))
+        if s.width > 0 && s.height > 0 && !s.data.is_empty() {
+            Some((s.width, s.height, s.format, s.data.clone()))
         } else {
             None
         }

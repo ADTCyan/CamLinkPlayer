@@ -1,11 +1,13 @@
-use super::{SharedFrame, VideoDevice};
-use crate::config::ResolutionPreset;
+use super::{CaptureMode, PixelFormat, SharedFrame, VideoDevice};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use windows::core::{Interface, GUID, PWSTR};
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{
+    CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_MULTITHREADED,
+};
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
 };
@@ -89,7 +91,6 @@ pub fn enumerate_video_devices() -> Vec<VideoDevice> {
             }
         }
 
-        // Release each IMFActivate COM reference before freeing the outer array
         for i in 0..count as usize {
             std::ptr::drop_in_place(devices_ptr.add(i));
         }
@@ -164,16 +165,29 @@ unsafe fn find_media_source(target_id: &str) -> Result<IMFMediaSource, String> {
     chosen.ok_or_else(|| "Selected capture device not found".to_string())
 }
 
+fn subtype_to_pixel_format(subtype: GUID) -> Option<PixelFormat> {
+    if subtype == MFVideoFormat_NV12 {
+        Some(PixelFormat::Nv12)
+    } else if subtype == MFVideoFormat_YUY2 {
+        Some(PixelFormat::Yuy2)
+    } else if subtype == MFVideoFormat_RGB32 {
+        Some(PixelFormat::Bgra)
+    } else {
+        None
+    }
+}
+
 unsafe fn configure_best_format(
     reader: &IMFSourceReader,
-    preset: ResolutionPreset,
-) -> Result<(u32, u32, i32), String> {
+    target: Option<(u32, u32, u32)>,
+) -> Result<(u32, u32, i32, PixelFormat, Vec<CaptureMode>), String> {
     let stream_idx = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
-    let target = preset.target_dims();
 
     let mut best_score: i64 = i64::MIN;
     let mut best_native: Option<IMFMediaType> = None;
+    let mut best_subtype = MFVideoFormat_RGB32;
     let mut best_dims: (u32, u32, u32, u32) = (1920, 1080, 60, 1);
+    let mut modes_set: BTreeSet<CaptureMode> = BTreeSet::new();
 
     let mut idx = 0u32;
     while let Ok(mt) = reader.GetNativeMediaType(stream_idx, idx) {
@@ -194,15 +208,25 @@ unsafe fn configure_best_format(
         } else {
             30.0
         };
+        let fps_u32 = fps.round().max(1.0) as u32;
+        if w >= 640 && h >= 360 {
+            modes_set.insert(CaptureMode {
+                width: w,
+                height: h,
+                fps: fps_u32,
+            });
+        }
 
         let subtype = mt.GetGUID(&MF_MT_SUBTYPE).unwrap_or_default();
-        // Prefer uncompressed NV12/YUY2 at equal FPS, then MJPG (which allows 1080p60 on USB 2.0/3.0)
-        let format_bonus: i64 = if subtype == MFVideoFormat_NV12 || subtype == MFVideoFormat_YUY2 {
-            40
+        // Prefer zero-copy GPU NV12/YUY2 at equal FPS, then MJPG (which allows 1080p60 on USB 2.0)
+        let format_bonus: i64 = if subtype == MFVideoFormat_NV12 {
+            60
+        } else if subtype == MFVideoFormat_YUY2 {
+            50
         } else if subtype == MFVideoFormat_MJPG {
-            25
+            30
         } else if subtype == MFVideoFormat_RGB32 || subtype == MFVideoFormat_RGB24 {
-            35
+            20
         } else {
             0
         };
@@ -215,7 +239,6 @@ unsafe fn configure_best_format(
             let high_fps_bonus = if fps >= (tfps as f64 - 2.0) { 3000 } else { 0 };
             exact_res + high_fps_bonus + format_bonus - res_penalty - fps_penalty
         } else {
-            // Auto: prefer 60+ fps, then 1080p/higher resolution
             let fps_score = (fps.min(120.0) as i64) * 100;
             let res_score = ((w.min(3840) as i64) * (h.min(2160) as i64)) / 5000;
             fps_score + res_score + format_bonus
@@ -224,34 +247,50 @@ unsafe fn configure_best_format(
         if score > best_score {
             best_score = score;
             best_dims = (w, h, fps_num.max(1), fps_den.max(1));
+            best_subtype = subtype;
             best_native = Some(mt);
         }
     }
 
-    // Hint the camera to negotiate the chosen native mode (resolution + FPS)
-    if let Some(native_mt) = best_native {
-        let _ = reader.SetCurrentMediaType(stream_idx, None, &native_mt);
+    let mut modes: Vec<CaptureMode> = modes_set.into_iter().collect();
+    modes.sort_by(|a, b| (b.width * b.height, b.fps).cmp(&(a.width * a.height, a.fps)));
+
+    // If native format is already GPU-shader native (NV12 or YUY2), use it directly with zero CPU conversion!
+    let mut configured_direct = false;
+    if let Some(ref native_mt) = best_native {
+        if subtype_to_pixel_format(best_subtype).is_some()
+            && reader.SetCurrentMediaType(stream_idx, None, native_mt).is_ok()
+        {
+            configured_direct = true;
+        } else {
+            // Hint native type first so UVC negotiates 60fps before MFT decode
+            let _ = reader.SetCurrentMediaType(stream_idx, None, native_mt);
+        }
     }
 
-    // Request RGB32 output via Media Foundation hardware/SIMD video processor
-    let out_mt = MFCreateMediaType().map_err(|e| format!("MFCreateMediaType: {e}"))?;
-    out_mt
-        .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
-        .map_err(|e| format!("Set major type: {e}"))?;
-    out_mt
-        .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
-        .map_err(|e| format!("Set RGB32 subtype: {e}"))?;
-    let _ = out_mt.SetUINT64(&MF_MT_FRAME_SIZE, pack_u64(best_dims.0, best_dims.1));
-    let _ = out_mt.SetUINT64(&MF_MT_FRAME_RATE, pack_u64(best_dims.2, best_dims.3));
-
-    if reader.SetCurrentMediaType(stream_idx, None, &out_mt).is_err() {
-        // Fallback: ask for RGB32 without forcing frame size/rate
-        let fallback_mt = MFCreateMediaType().map_err(|e| format!("MFCreateMediaType: {e}"))?;
-        let _ = fallback_mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video);
-        let _ = fallback_mt.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32);
-        reader
-            .SetCurrentMediaType(stream_idx, None, &fallback_mt)
-            .map_err(|e| format!("SetCurrentMediaType(RGB32): {e}"))?;
+    if !configured_direct {
+        // Prefer NV12 output from MF hardware MJPEG decoder (2.67x less GPU upload than RGB32), fallback to RGB32
+        let mut ok = false;
+        for desired in [MFVideoFormat_NV12, MFVideoFormat_YUY2, MFVideoFormat_RGB32] {
+            if let Ok(out_mt) = MFCreateMediaType() {
+                let _ = out_mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video);
+                let _ = out_mt.SetGUID(&MF_MT_SUBTYPE, &desired);
+                let _ = out_mt.SetUINT64(&MF_MT_FRAME_SIZE, pack_u64(best_dims.0, best_dims.1));
+                let _ = out_mt.SetUINT64(&MF_MT_FRAME_RATE, pack_u64(best_dims.2, best_dims.3));
+                if reader.SetCurrentMediaType(stream_idx, None, &out_mt).is_ok() {
+                    ok = true;
+                    break;
+                }
+            }
+        }
+        if !ok {
+            let fallback_mt = MFCreateMediaType().map_err(|e| format!("MFCreateMediaType: {e}"))?;
+            let _ = fallback_mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video);
+            let _ = fallback_mt.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32);
+            reader
+                .SetCurrentMediaType(stream_idx, None, &fallback_mt)
+                .map_err(|e| format!("SetCurrentMediaType(RGB32): {e}"))?;
+        }
     }
 
     let current = reader
@@ -261,17 +300,24 @@ unsafe fn configure_best_format(
         .GetUINT64(&MF_MT_FRAME_SIZE)
         .map(unpack_u64)
         .unwrap_or((best_dims.0, best_dims.1));
+    let active_sub = current.GetGUID(&MF_MT_SUBTYPE).unwrap_or(MFVideoFormat_RGB32);
+    let pix_fmt = subtype_to_pixel_format(active_sub).unwrap_or(PixelFormat::Bgra);
+    let default_stride = match pix_fmt {
+        PixelFormat::Bgra => (w * 4) as i32,
+        PixelFormat::Yuy2 => (w * 2) as i32,
+        PixelFormat::Nv12 => w as i32,
+    };
     let stride = current
         .GetUINT32(&MF_MT_DEFAULT_STRIDE)
         .map(|v| v as i32)
-        .unwrap_or((w * 4) as i32);
+        .unwrap_or(default_stride);
 
-    Ok((w, h, stride))
+    Ok((w, h, stride, pix_fmt, modes))
 }
 
 pub fn run_capture_loop(
     device_id: String,
-    preset: ResolutionPreset,
+    target_dims: Option<(u32, u32, u32)>,
     stop_flag: Arc<AtomicBool>,
     shared: Arc<Mutex<SharedFrame>>,
     ctx: egui::Context,
@@ -313,21 +359,26 @@ pub fn run_capture_loop(
             }
         };
 
-        let (mut width, mut height, mut stride) = match configure_best_format(&reader, preset) {
-            Ok(cfg) => cfg,
-            Err(e) => {
-                shared.lock().unwrap().error = Some(e);
-                ctx.request_repaint();
-                return;
-            }
-        };
+        let (mut width, mut height, mut stride, mut pix_fmt, modes) =
+            match configure_best_format(&reader, target_dims) {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    shared.lock().unwrap().error = Some(e);
+                    ctx.request_repaint();
+                    return;
+                }
+            };
+
+        if let Ok(mut guard) = shared.lock() {
+            guard.supported_modes = modes;
+        }
 
         let stream_idx = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
         let mut frame_count: u32 = 0;
         let mut stats_start = Instant::now();
         let mut last_frame_at: Option<Instant> = None;
         let mut avg_interval_ms: f32 = 0.0;
-        let mut local_bgra: Vec<u8> = Vec::with_capacity((width as usize) * (height as usize) * 4);
+        let mut local_buf: Vec<u8> = Vec::with_capacity((width as usize) * (height as usize) * 4);
         let mut consecutive_errors: u32 = 0;
 
         while !stop_flag.load(Ordering::Relaxed) {
@@ -372,10 +423,20 @@ pub fn run_capture_loop(
                             height = nh;
                         }
                     }
+                    if let Ok(sub) = cur.GetGUID(&MF_MT_SUBTYPE) {
+                        if let Some(pf) = subtype_to_pixel_format(sub) {
+                            pix_fmt = pf;
+                        }
+                    }
+                    let def_s = match pix_fmt {
+                        PixelFormat::Bgra => (width * 4) as i32,
+                        PixelFormat::Yuy2 => (width * 2) as i32,
+                        PixelFormat::Nv12 => width as i32,
+                    };
                     stride = cur
                         .GetUINT32(&MF_MT_DEFAULT_STRIDE)
                         .map(|v| v as i32)
-                        .unwrap_or((width * 4) as i32);
+                        .unwrap_or(def_s);
                 }
             }
 
@@ -393,35 +454,18 @@ pub fn run_capture_loop(
                 continue;
             }
 
-            let row_bytes = (width as usize) * 4;
-            let needed = row_bytes * (height as usize);
-            let abs_stride = stride.unsigned_abs() as usize;
+            let src_slice = std::slice::from_raw_parts(data_ptr, cur_len as usize);
+            let copied = copy_frame_bytes(
+                src_slice,
+                width as usize,
+                height as usize,
+                stride,
+                pix_fmt,
+                &mut local_buf,
+            );
+            let _ = buffer.Unlock();
 
-            if abs_stride >= row_bytes && (cur_len as usize) >= abs_stride * (height as usize) {
-                local_bgra.resize(needed, 0);
-                let src_slice = std::slice::from_raw_parts(data_ptr, cur_len as usize);
-
-                if stride >= 0 {
-                    if abs_stride == row_bytes {
-                        local_bgra.copy_from_slice(&src_slice[..needed]);
-                    } else {
-                        for y in 0..height as usize {
-                            let s_off = y * abs_stride;
-                            let d_off = y * row_bytes;
-                            local_bgra[d_off..d_off + row_bytes]
-                                .copy_from_slice(&src_slice[s_off..s_off + row_bytes]);
-                        }
-                    }
-                } else {
-                    // Bottom-up RGB32 -> flip vertically to top-down
-                    for y in 0..height as usize {
-                        let s_off = (height as usize - 1 - y) * abs_stride;
-                        let d_off = y * row_bytes;
-                        local_bgra[d_off..d_off + row_bytes]
-                            .copy_from_slice(&src_slice[s_off..s_off + row_bytes]);
-                    }
-                }
-
+            if copied {
                 let now = Instant::now();
                 if let Some(prev) = last_frame_at {
                     let dt_ms = prev.elapsed().as_secs_f32() * 1000.0;
@@ -447,7 +491,8 @@ pub fn run_capture_loop(
                 if let Ok(mut guard) = shared.lock() {
                     guard.width = width;
                     guard.height = height;
-                    std::mem::swap(&mut guard.bgra, &mut local_bgra);
+                    guard.format = pix_fmt;
+                    std::mem::swap(&mut guard.data, &mut local_buf);
                     guard.frame_id = guard.frame_id.wrapping_add(1);
                     guard.telemetry.width = width;
                     guard.telemetry.height = height;
@@ -465,8 +510,70 @@ pub fn run_capture_loop(
 
                 ctx.request_repaint();
             }
+        }
+    }
+}
 
-            let _ = buffer.Unlock();
+fn copy_frame_bytes(
+    src: &[u8],
+    w: usize,
+    h: usize,
+    stride: i32,
+    fmt: PixelFormat,
+    dst: &mut Vec<u8>,
+) -> bool {
+    let abs_stride = stride.unsigned_abs() as usize;
+    match fmt {
+        PixelFormat::Bgra | PixelFormat::Yuy2 => {
+            let bpp = if fmt == PixelFormat::Bgra { 4 } else { 2 };
+            let row_bytes = w * bpp;
+            let needed = row_bytes * h;
+            if abs_stride < row_bytes || src.len() < abs_stride * h {
+                return false;
+            }
+            dst.resize(needed, 0);
+            if stride >= 0 {
+                if abs_stride == row_bytes {
+                    dst.copy_from_slice(&src[..needed]);
+                } else {
+                    for y in 0..h {
+                        dst[y * row_bytes..(y + 1) * row_bytes]
+                            .copy_from_slice(&src[y * abs_stride..y * abs_stride + row_bytes]);
+                    }
+                }
+            } else {
+                for y in 0..h {
+                    let sy = h - 1 - y;
+                    dst[y * row_bytes..(y + 1) * row_bytes]
+                        .copy_from_slice(&src[sy * abs_stride..sy * abs_stride + row_bytes]);
+                }
+            }
+            true
+        }
+        PixelFormat::Nv12 => {
+            let y_row = w;
+            let uv_h = h / 2;
+            let needed = w * h + w * uv_h;
+            if abs_stride < y_row || src.len() < abs_stride * (h + uv_h) {
+                return false;
+            }
+            dst.resize(needed, 0);
+            if abs_stride == y_row {
+                dst.copy_from_slice(&src[..needed]);
+            } else {
+                for y in 0..h {
+                    dst[y * y_row..(y + 1) * y_row]
+                        .copy_from_slice(&src[y * abs_stride..y * abs_stride + y_row]);
+                }
+                let src_uv_base = abs_stride * h;
+                let dst_uv_base = w * h;
+                for y in 0..uv_h {
+                    dst[dst_uv_base + y * y_row..dst_uv_base + (y + 1) * y_row].copy_from_slice(
+                        &src[src_uv_base + y * abs_stride..src_uv_base + y * abs_stride + y_row],
+                    );
+                }
+            }
+            true
         }
     }
 }

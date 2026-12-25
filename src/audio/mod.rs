@@ -5,7 +5,7 @@ use std::thread::JoinHandle;
 
 #[cfg(windows)]
 mod wasapi_windows;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod cpal_linux;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +19,7 @@ pub struct AudioParams {
     pub muted: AtomicBool,
     pub delay_ms: AtomicU32,
     pub latency_ms: AtomicU32,
+    pub level_milli: AtomicU32, // 0..=1000 for VU meter
     pub active: AtomicBool,
 }
 
@@ -29,6 +30,7 @@ impl AudioParams {
             muted: AtomicBool::new(false),
             delay_ms: AtomicU32::new(0),
             latency_ms: AtomicU32::new(0),
+            level_milli: AtomicU32::new(0),
             active: AtomicBool::new(false),
         }
     }
@@ -54,11 +56,11 @@ impl AudioPipeline {
         {
             wasapi_windows::enumerate_audio_devices(true)
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             cpal_linux::enumerate_audio_devices(true)
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
             Vec::new()
         }
@@ -69,11 +71,11 @@ impl AudioPipeline {
         {
             wasapi_windows::enumerate_audio_devices(false)
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             cpal_linux::enumerate_audio_devices(false)
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
             Vec::new()
         }
@@ -110,7 +112,16 @@ impl AudioPipeline {
         }
     }
 
-    pub fn start(&mut self, input_id: String, output_id: String) {
+    /// Smoothed peak audio level in 0.0..=1.0 for the VU meter.
+    pub fn level(&self) -> f32 {
+        if self.params.active.load(Ordering::Relaxed) {
+            self.params.level_milli.load(Ordering::Relaxed) as f32 / 1000.0
+        } else {
+            0.0
+        }
+    }
+
+    pub fn start(&mut self, input_id: String, output_id: String, exclusive: bool) {
         self.stop();
         if input_id.is_empty() || input_id == "none" {
             return;
@@ -124,14 +135,17 @@ impl AudioPipeline {
             .name("camlink-audio".into())
             .spawn(move || {
                 #[cfg(windows)]
-                wasapi_windows::run_audio_loop(input_id, output_id, stop_flag, params);
+                wasapi_windows::run_audio_loop(input_id, output_id, exclusive, stop_flag, params);
 
-                #[cfg(target_os = "linux")]
-                cpal_linux::run_audio_loop(input_id, output_id, stop_flag, params);
-
-                #[cfg(not(any(windows, target_os = "linux")))]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 {
-                    let _ = (input_id, output_id, stop_flag, params);
+                    let _ = exclusive;
+                    cpal_linux::run_audio_loop(input_id, output_id, stop_flag, params);
+                }
+
+                #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+                {
+                    let _ = (input_id, output_id, exclusive, stop_flag, params);
                 }
             })
             .ok();
@@ -146,6 +160,7 @@ impl AudioPipeline {
         }
         self.params.active.store(false, Ordering::Relaxed);
         self.params.latency_ms.store(0, Ordering::Relaxed);
+        self.params.level_milli.store(0, Ordering::Relaxed);
     }
 }
 

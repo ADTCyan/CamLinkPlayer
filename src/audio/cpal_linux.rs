@@ -87,10 +87,12 @@ pub fn run_audio_loop(
                 return;
             }
             if let Ok(mut q) = ring_in.lock() {
+                let mut peak = 0.0f32;
                 if in_rate == out_rate {
                     for f in 0..frames {
                         let l = data[f * in_ch];
                         let r = if in_ch >= 2 { data[f * in_ch + 1] } else { l };
+                        peak = peak.max(l.abs()).max(r.abs());
                         q.push_back((l, r));
                     }
                 } else {
@@ -99,9 +101,19 @@ pub fn run_audio_loop(
                         let idx = ((i as f64 * ratio) as usize).min(frames - 1);
                         let l = data[idx * in_ch];
                         let r = if in_ch >= 2 { data[idx * in_ch + 1] } else { l };
+                        peak = peak.max(l.abs()).max(r.abs());
                         q.push_back((l, r));
                     }
                 }
+                let prev = params_in.level_milli.load(Ordering::Relaxed) as f32 / 1000.0;
+                let next = if peak > prev {
+                    prev * 0.4 + peak * 0.6
+                } else {
+                    prev * 0.85 + peak * 0.15
+                };
+                params_in
+                    .level_milli
+                    .store((next.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
                 let delay_ms = params_in.delay_ms.load(Ordering::Relaxed);
                 let target_frames = ((delay_ms as usize) * (out_rate as usize)) / 1000;
                 let max_frames = target_frames + ((out_rate as usize) * 35) / 1000;

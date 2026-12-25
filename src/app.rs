@@ -92,6 +92,8 @@ pub struct CamLinkApp {
     toasts: Vec<Toast>,
     update_state: UpdateUiState,
     startup_update_checked: bool,
+    dark_titlebar_applied: bool,
+    last_hotplug_check: Instant,
     started_at: Instant,
 }
 
@@ -128,6 +130,8 @@ impl CamLinkApp {
             toasts: Vec::new(),
             update_state: UpdateUiState::Idle,
             startup_update_checked: false,
+            dark_titlebar_applied: false,
+            last_hotplug_check: Instant::now(),
             started_at: Instant::now(),
         };
 
@@ -256,11 +260,12 @@ impl CamLinkApp {
 
         self.settings.save();
         self.standby_message = None;
-        self.capture.start(
-            self.settings.video_device_id.clone(),
-            self.settings.resolution_preset,
-            ctx.clone(),
-        );
+        let target_dims = self
+            .settings
+            .custom_mode
+            .or_else(|| self.settings.resolution_preset.target_dims());
+        self.capture
+            .start(self.settings.video_device_id.clone(), target_dims, ctx.clone());
 
         if !self.settings.audio_explicit_none
             && !self.settings.audio_device_id.is_empty()
@@ -269,6 +274,7 @@ impl CamLinkApp {
             self.audio.start(
                 self.settings.audio_device_id.clone(),
                 self.settings.audio_output_id.clone(),
+                self.settings.audio_exclusive,
             );
         } else {
             self.audio.stop();
@@ -363,8 +369,8 @@ impl CamLinkApp {
             return;
         }
         let t = i18n::texts(self.settings.language);
-        if let Some((w, h, bgra)) = self.capture.snapshot_bgra() {
-            match system::save_screenshot_bgra(w, h, &bgra) {
+        if let Some((w, h, fmt, data)) = self.capture.snapshot_frame() {
+            match system::save_screenshot_frame(w, h, fmt, &data, self.settings.image) {
                 Ok((filename, _)) => {
                     self.push_toast(
                         format!("{} ({})", t.toast_screenshot_saved, filename),
@@ -391,6 +397,24 @@ impl CamLinkApp {
             t.toast_hud_auto
         };
         self.push_toast(msg, ToastKind::Info, 1600, None, None);
+    }
+
+    fn poll_hotplug(&mut self, ctx: &egui::Context) {
+        if self.is_playing || self.last_hotplug_check.elapsed() < Duration::from_millis(2500) {
+            return;
+        }
+        self.last_hotplug_check = Instant::now();
+        let prev_ids: Vec<String> = self.video_devices.iter().map(|d| d.id.clone()).collect();
+        let current = VideoCapture::enumerate_devices();
+        let new_ids: Vec<String> = current.iter().map(|d| d.id.clone()).collect();
+        if new_ids != prev_ids {
+            self.refresh_devices(false);
+            if !self.settings.video_device_id.is_empty() {
+                let msg = i18n::texts(self.settings.language).toast_hotplug_reconnected;
+                self.push_toast(msg, ToastKind::Info, 2200, None, None);
+                self.start_stream(ctx);
+            }
+        }
     }
 
     fn poll_capture_events(&mut self) {
@@ -1089,23 +1113,51 @@ impl CamLinkApp {
                 }
             });
 
-            // Resolution & FPS preset
+            // Resolution & FPS preset + detected native card modes
             cols[1].label(RichText::new(t.capture_format).size(11.5).color(TEXT_MUTED));
             cols[1].add_space(4.0);
+            let selected_fmt_text = if let Some((w, h, fps)) = self.settings.custom_mode {
+                format!("{w}×{h} · {fps} FPS")
+            } else {
+                preset_label(lang, self.settings.resolution_preset).to_string()
+            };
+            let detected_modes = self.capture.shared.lock().unwrap().supported_modes.clone();
             egui::ComboBox::from_id_salt("res_preset_cb")
                 .width(290.0)
-                .selected_text(preset_label(lang, self.settings.resolution_preset))
+                .selected_text(selected_fmt_text)
                 .show_ui(&mut cols[1], |ui| {
                     for &preset in ResolutionPreset::ALL {
-                        let sel = self.settings.resolution_preset == preset;
+                        let sel = self.settings.custom_mode.is_none()
+                            && self.settings.resolution_preset == preset;
                         if ui
                             .selectable_label(sel, preset_label(lang, preset))
                             .clicked()
                         {
+                            self.settings.custom_mode = None;
                             self.settings.resolution_preset = preset;
                             self.settings.save();
                             if self.is_playing {
                                 restart_needed = true;
+                            }
+                        }
+                    }
+                    if !detected_modes.is_empty() {
+                        ui.separator();
+                        ui.label(
+                            RichText::new(t.card_native_modes)
+                                .size(10.5)
+                                .color(TEXT_MUTED),
+                        );
+                        for mode in detected_modes.iter().take(12) {
+                            let tuple = (mode.width, mode.height, mode.fps);
+                            let sel = self.settings.custom_mode == Some(tuple);
+                            let lbl = format!("{}×{} · {} FPS", mode.width, mode.height, mode.fps);
+                            if ui.selectable_label(sel, lbl).clicked() {
+                                self.settings.custom_mode = Some(tuple);
+                                self.settings.save();
+                                if self.is_playing {
+                                    restart_needed = true;
+                                }
                             }
                         }
                     }
@@ -1250,14 +1302,51 @@ impl CamLinkApp {
                 self.settings.save();
             }
 
-            // Mute checkbox
-            cols[1].add_space(16.0);
+            // Mute & optional WASAPI Exclusive mode
+            cols[1].add_space(6.0);
             if cols[1]
                 .checkbox(&mut self.settings.muted, t.mute)
                 .changed()
             {
                 self.audio.set_muted(self.settings.muted);
                 self.settings.save();
+            }
+            #[cfg(windows)]
+            if cols[1]
+                .checkbox(&mut self.settings.audio_exclusive, t.audio_exclusive)
+                .changed()
+            {
+                self.settings.save();
+                restart_audio = true;
+            }
+        });
+
+        // Discreet live audio level meter (VU meter)
+        ui.add_space(8.0);
+        let level = if self.settings.muted {
+            0.0
+        } else {
+            self.audio.level()
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(t.audio_level).size(11.0).color(TEXT_MUTED));
+            let (bar_rect, _) =
+                ui.allocate_exact_size(Vec2::new(560.0, 6.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(bar_rect, CornerRadius::same(3), BG_ELEVATED);
+            if level > 0.005 {
+                let fill_w = (bar_rect.width() * level.clamp(0.0, 1.0)).max(3.0);
+                let fill_rect =
+                    egui::Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_rect.height()));
+                let bar_color = if level > 0.9 {
+                    ERR_RED
+                } else if level > 0.72 {
+                    WARN_AMBER
+                } else {
+                    LIVE_GREEN
+                };
+                ui.painter()
+                    .rect_filled(fill_rect, CornerRadius::same(3), bar_color);
             }
         });
 
@@ -1300,6 +1389,7 @@ impl CamLinkApp {
                 self.audio.start(
                     self.settings.audio_device_id.clone(),
                     self.settings.audio_output_id.clone(),
+                    self.settings.audio_exclusive,
                 );
             }
         }
@@ -1502,6 +1592,11 @@ impl CamLinkApp {
 
 impl eframe::App for CamLinkApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.dark_titlebar_applied {
+            self.dark_titlebar_applied = true;
+            system::apply_windows_dark_titlebar();
+        }
+        self.poll_hotplug(ctx);
         self.poll_capture_events();
         self.poll_updater(ctx);
         self.handle_shortcuts(ctx);
@@ -1512,6 +1607,10 @@ impl eframe::App for CamLinkApp {
         self.draw_telemetry_hud(ctx);
         self.draw_toasts(ctx);
         self.draw_bottom_osd(ctx);
+
+        if self.active_tab == Some(DrawerTab::Audio) && self.is_playing {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
 
         // Save window geometry when resized/moved
         ctx.input(|i| {

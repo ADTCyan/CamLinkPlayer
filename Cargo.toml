@@ -1,8 +1,8 @@
 [package]
 name = "camlink-player"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2021"
-description = "Ultra-low latency native Windows console & HDMI capture card monitor in Rust."
+description = "Ultra-low latency native console & HDMI capture card monitor in Rust."
 authors = ["ADTCyan"]
 license = "ISC"
 
@@ -40,8 +40,16 @@ windows = { version = "0.58", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(not(windows))'.dependencies]
+arboard = "3.4"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 v4l = "0.14"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nokhwa = { version = "0.10", features = ["input-avfoundation"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 cpal = "0.15"
 
 [profile.release]

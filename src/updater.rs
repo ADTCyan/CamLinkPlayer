@@ -227,7 +227,15 @@ fn pick_raw_binary_asset(assets: &[GhAsset]) -> Option<&GhAsset> {
             l.contains("linux") && !l.ends_with(".deb") && !l.ends_with(".tar.gz")
         })
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        // Pick the raw macOS binary (not the .dmg disk image)
+        assets.iter().find(|a| {
+            let l = a.name.to_lowercase();
+            l.contains("macos") && !l.ends_with(".dmg") && !l.ends_with(".zip")
+        })
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = assets;
         None

@@ -1,7 +1,7 @@
 !include "MUI2.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "2.0.0"
+  !define APP_VERSION "2.0.1"
 !endif
 !ifndef EXE_PATH
   !define EXE_PATH "..\..\target\x86_64-pc-windows-gnu\release\camlink-player.exe"

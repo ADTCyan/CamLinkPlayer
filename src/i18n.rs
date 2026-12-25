@@ -23,6 +23,7 @@ pub struct Texts {
     pub select_video: &'static str,
     pub refresh_devices: &'static str,
     pub capture_format: &'static str,
+    pub card_native_modes: &'static str,
     pub render_engine: &'static str,
     pub latency_tip: &'static str,
 
@@ -33,6 +34,9 @@ pub struct Texts {
     pub default_output: &'static str,
     pub volume: &'static str,
     pub mute: &'static str,
+    #[allow(dead_code)]
+    pub audio_exclusive: &'static str,
+    pub audio_level: &'static str,
     pub audio_delay: &'static str,
     pub delay_direct: &'static str,
 
@@ -71,6 +75,7 @@ pub struct Texts {
     pub toast_hud_pinned: &'static str,
     pub toast_hud_auto: &'static str,
     pub toast_reconnecting: &'static str,
+    pub toast_hotplug_reconnected: &'static str,
     pub toast_devices_refreshed: &'static str,
 
     // Updater (background silent self-update)
@@ -105,15 +110,18 @@ pub const FR: Texts = Texts {
     select_video: "Sélectionner une carte de capture...",
     refresh_devices: "Actualiser",
     capture_format: "Format et fréquence",
+    card_native_modes: "Modes natifs détectés",
     render_engine: "Synchronisation GPU",
     latency_tip: "Si le HUD indique 30 FPS en 1080p sur une carte USB 2.0, passez en 720p 60 FPS ou utilisez un port USB 3.0.",
 
     audio_source: "Entrée audio",
     no_audio: "Sans audio",
     audio_output: "Sortie audio PC",
-    default_output: "Sortie Windows par défaut",
+    default_output: "Sortie système par défaut",
     volume: "Volume",
     mute: "Couper le son (M)",
+    audio_exclusive: "Mode WASAPI exclusif (~5 ms)",
+    audio_level: "Niveau",
     audio_delay: "Décalage audio (sync)",
     delay_direct: "0 ms",
 
@@ -149,6 +157,7 @@ pub const FR: Texts = Texts {
     toast_hud_pinned: "HUD télémétrie épinglé",
     toast_hud_auto: "HUD en masquage automatique",
     toast_reconnecting: "Reconnexion du flux vidéo...",
+    toast_hotplug_reconnected: "Carte détectée — reconnexion automatique",
     toast_devices_refreshed: "Périphériques actualisés",
 
     update_check: "Mises à jour",
@@ -182,15 +191,18 @@ pub const EN: Texts = Texts {
     select_video: "Select a capture card...",
     refresh_devices: "Refresh",
     capture_format: "Format & refresh rate",
+    card_native_modes: "Detected card modes",
     render_engine: "GPU presentation",
     latency_tip: "If the HUD shows 30 FPS at 1080p on a USB 2.0 card, switch to 720p 60 FPS or use a USB 3.0 port.",
 
     audio_source: "Audio input",
     no_audio: "No audio",
     audio_output: "PC audio output",
-    default_output: "Windows default output",
+    default_output: "System default output",
     volume: "Volume",
     mute: "Mute audio (M)",
+    audio_exclusive: "WASAPI exclusive mode (~5 ms)",
+    audio_level: "Level",
     audio_delay: "Audio sync offset",
     delay_direct: "0 ms",
 
@@ -226,6 +238,7 @@ pub const EN: Texts = Texts {
     toast_hud_pinned: "Telemetry HUD pinned",
     toast_hud_auto: "Telemetry HUD auto-hide",
     toast_reconnecting: "Reconnecting capture stream...",
+    toast_hotplug_reconnected: "Capture card detected — reconnecting",
     toast_devices_refreshed: "Device list refreshed",
 
     update_check: "Updates",

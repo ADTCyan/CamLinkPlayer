@@ -1,10 +1,12 @@
-use super::{SharedFrame, VideoDevice};
-use crate::config::ResolutionPreset;
+use super::{CaptureMode, PixelFormat, SharedFrame, VideoDevice};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use v4l::buffer::Type;
 use v4l::capability::Flags;
+use v4l::frameinterval::FrameIntervalEnum;
+use v4l::framesize::FrameSizeEnum;
 use v4l::io::mmap::Stream;
 use v4l::io::traits::CaptureStream;
 use v4l::video::Capture;
@@ -31,48 +33,43 @@ pub fn enumerate_video_devices() -> Vec<VideoDevice> {
     out
 }
 
-fn yuyv_to_bgra(src: &[u8], width: usize, height: usize, dst: &mut Vec<u8>) {
-    let pixels = width * height;
-    dst.resize(pixels * 4, 255);
-    let pairs = (src.len() / 4).min(pixels / 2);
-    for i in 0..pairs {
-        let s = i * 4;
-        let y0 = src[s] as i32;
-        let u = src[s + 1] as i32 - 128;
-        let y1 = src[s + 2] as i32;
-        let v = src[s + 3] as i32 - 128;
-
-        let d0 = i * 8;
-        let (r0, g0, b0) = yuv_to_rgb(y0, u, v);
-        dst[d0] = b0;
-        dst[d0 + 1] = g0;
-        dst[d0 + 2] = r0;
-        dst[d0 + 3] = 255;
-
-        let (r1, g1, b1) = yuv_to_rgb(y1, u, v);
-        dst[d0 + 4] = b1;
-        dst[d0 + 5] = g1;
-        dst[d0 + 6] = r1;
-        dst[d0 + 7] = 255;
+fn query_supported_modes(dev: &Device) -> Vec<CaptureMode> {
+    let mut set: BTreeSet<CaptureMode> = BTreeSet::new();
+    for fourcc in [FourCC::new(b"YUYV"), FourCC::new(b"MJPG")] {
+        if let Ok(sizes) = dev.enum_framesizes(fourcc) {
+            for sz in sizes {
+                if let FrameSizeEnum::Discrete(d) = sz.size {
+                    if d.width < 640 || d.height < 360 {
+                        continue;
+                    }
+                    if let Ok(ivs) = dev.enum_frameintervals(fourcc, d.width, d.height) {
+                        for iv in ivs {
+                            if let FrameIntervalEnum::Discrete(frac) = iv.interval {
+                                if frac.numerator > 0 {
+                                    let fps = (frac.denominator as f64 / frac.numerator as f64)
+                                        .round()
+                                        .max(1.0) as u32;
+                                    set.insert(CaptureMode {
+                                        width: d.width,
+                                        height: d.height,
+                                        fps,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
-}
-
-#[inline]
-fn yuv_to_rgb(y: i32, u: i32, v: i32) -> (u8, u8, u8) {
-    let c = y - 16;
-    let r = (298 * c + 409 * v + 128) >> 8;
-    let g = (298 * c - 100 * u - 208 * v + 128) >> 8;
-    let b = (298 * c + 516 * u + 128) >> 8;
-    (
-        r.clamp(0, 255) as u8,
-        g.clamp(0, 255) as u8,
-        b.clamp(0, 255) as u8,
-    )
+    let mut modes: Vec<CaptureMode> = set.into_iter().collect();
+    modes.sort_by(|a, b| (b.width * b.height, b.fps).cmp(&(a.width * a.height, a.fps)));
+    modes
 }
 
 pub fn run_capture_loop(
     device_id: String,
-    preset: ResolutionPreset,
+    target_dims: Option<(u32, u32, u32)>,
     stop_flag: Arc<AtomicBool>,
     shared: Arc<Mutex<SharedFrame>>,
     ctx: egui::Context,
@@ -86,12 +83,17 @@ pub fn run_capture_loop(
         }
     };
 
-    let (target_w, target_h, target_fps) = preset.target_dims().unwrap_or((1920, 1080, 60));
+    let modes = query_supported_modes(&dev);
+    if let Ok(mut guard) = shared.lock() {
+        guard.supported_modes = modes;
+    }
 
-    // Prefer MJPG for 1080p60 over USB, fallback to YUYV
-    let mut fmt = dev.format().unwrap_or_else(|_| {
-        v4l::Format::new(target_w, target_h, FourCC::new(b"MJPG"))
-    });
+    let (target_w, target_h, target_fps) = target_dims.unwrap_or((1920, 1080, 60));
+
+    // Prefer MJPG for high-FPS USB bandwidth, fallback to zero-copy GPU YUYV
+    let mut fmt = dev
+        .format()
+        .unwrap_or_else(|_| v4l::Format::new(target_w, target_h, FourCC::new(b"MJPG")));
     fmt.width = target_w;
     fmt.height = target_h;
     fmt.fourcc = FourCC::new(b"MJPG");
@@ -127,7 +129,7 @@ pub fn run_capture_loop(
         }
     };
 
-    let mut local_bgra: Vec<u8> = Vec::with_capacity((width as usize) * (height as usize) * 4);
+    let mut local_buf: Vec<u8> = Vec::with_capacity((width as usize) * (height as usize) * 4);
     let mut frame_count: u32 = 0;
     let mut stats_start = Instant::now();
     let mut last_frame_at: Option<Instant> = None;
@@ -145,6 +147,7 @@ pub fn run_capture_loop(
 
         let mut decoded_w = width;
         let mut decoded_h = height;
+        let pix_fmt;
 
         if fourcc == FourCC::new(b"MJPG") {
             match image::load_from_memory_with_format(buf, image::ImageFormat::Jpeg) {
@@ -153,18 +156,26 @@ pub fn run_capture_loop(
                     decoded_w = rgba.width();
                     decoded_h = rgba.height();
                     let raw = rgba.into_raw();
-                    local_bgra.resize(raw.len(), 255);
-                    for (s, d) in raw.chunks_exact(4).zip(local_bgra.chunks_exact_mut(4)) {
+                    local_buf.resize(raw.len(), 255);
+                    for (s, d) in raw.chunks_exact(4).zip(local_buf.chunks_exact_mut(4)) {
                         d[0] = s[2];
                         d[1] = s[1];
                         d[2] = s[0];
                         d[3] = 255;
                     }
+                    pix_fmt = PixelFormat::Bgra;
                 }
                 Err(_) => continue,
             }
         } else if fourcc == FourCC::new(b"YUYV") {
-            yuyv_to_bgra(buf, width as usize, height as usize, &mut local_bgra);
+            // Upload packed YUYV directly to GPU shader with zero CPU conversion!
+            let needed = (width as usize) * (height as usize) * 2;
+            if buf.len() < needed {
+                continue;
+            }
+            local_buf.resize(needed, 0);
+            local_buf.copy_from_slice(&buf[..needed]);
+            pix_fmt = PixelFormat::Yuy2;
         } else {
             continue;
         }
@@ -194,7 +205,8 @@ pub fn run_capture_loop(
         if let Ok(mut guard) = shared.lock() {
             guard.width = decoded_w;
             guard.height = decoded_h;
-            std::mem::swap(&mut guard.bgra, &mut local_bgra);
+            guard.format = pix_fmt;
+            std::mem::swap(&mut guard.data, &mut local_buf);
             guard.frame_id = guard.frame_id.wrapping_add(1);
             guard.telemetry.width = decoded_w;
             guard.telemetry.height = decoded_h;

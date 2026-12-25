@@ -1,3 +1,5 @@
+use crate::capture::PixelFormat;
+use crate::config::ImageSettings;
 use chrono::Local;
 use image::{ImageBuffer, Rgba};
 use std::fs;
@@ -8,6 +10,15 @@ pub fn app_data_dir() -> PathBuf {
     {
         if let Some(p) = known_folder_path_appdata() {
             return p.join("CamLinkPlayer");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("CamLinkPlayer");
         }
     }
     if let Ok(appdata) = std::env::var("APPDATA") {
@@ -67,6 +78,37 @@ pub fn prevent_display_sleep(enable: bool) {
     }
 }
 
+/// Applies native Windows 10/11 dark titlebar (DWMWA_USE_IMMERSIVE_DARK_MODE) to this process's window.
+pub fn apply_windows_dark_titlebar() {
+    #[cfg(windows)]
+    unsafe {
+        use std::mem::size_of;
+        use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+        use windows::Win32::System::Threading::GetCurrentProcessId;
+        use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId};
+
+        unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let target_pid = lparam.0 as u32;
+            let mut win_pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut win_pid));
+            if win_pid == target_pid {
+                let dark: BOOL = BOOL(1);
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    &dark as *const BOOL as *const _,
+                    size_of::<BOOL>() as u32,
+                );
+            }
+            BOOL(1)
+        }
+
+        let pid = GetCurrentProcessId();
+        let _ = EnumWindows(Some(enum_cb), LPARAM(pid as isize));
+    }
+}
+
 pub fn open_path_or_url(target: &str) {
     #[cfg(windows)]
     unsafe {
@@ -96,32 +138,153 @@ pub fn open_path_or_url(target: &str) {
     {
         let _ = std::process::Command::new("xdg-open").arg(target).spawn();
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(target).spawn();
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = target;
     }
 }
 
-/// Saves a BGRA8 frame as PNG in `Pictures/CamLink Captures/` and copies it to the Windows clipboard.
-pub fn save_screenshot_bgra(
+#[inline]
+fn yuv_bt709_to_rgb(y: f32, u: f32, v: f32) -> [f32; 3] {
+    let y = (y - 16.0 / 255.0) * (255.0 / 219.0);
+    let cb = u - 0.5;
+    let cr = v - 0.5;
+    let r = (y + 1.5748 * cr).clamp(0.0, 1.0);
+    let g = (y - 0.1873 * cb - 0.4681 * cr).clamp(0.0, 1.0);
+    let b = (y + 1.8556 * cb).clamp(0.0, 1.0);
+    [r, g, b]
+}
+
+fn decode_frame_to_rgb_f32(
     width: u32,
     height: u32,
-    bgra: &[u8],
-) -> Result<(String, PathBuf), String> {
-    if width == 0 || height == 0 || bgra.len() < (width as usize * height as usize * 4) {
-        return Err("Empty frame buffer".into());
+    format: PixelFormat,
+    data: &[u8],
+) -> Result<Vec<[f32; 3]>, String> {
+    let w = width as usize;
+    let h = height as usize;
+    let pixels = w * h;
+    let mut rgb = vec![[0.0f32; 3]; pixels];
+
+    match format {
+        PixelFormat::Bgra => {
+            if data.len() < pixels * 4 {
+                return Err("Truncated BGRA frame".into());
+            }
+            for (dst, src) in rgb.iter_mut().zip(data.chunks_exact(4)) {
+                dst[0] = src[2] as f32 / 255.0;
+                dst[1] = src[1] as f32 / 255.0;
+                dst[2] = src[0] as f32 / 255.0;
+            }
+        }
+        PixelFormat::Yuy2 => {
+            if data.len() < pixels * 2 {
+                return Err("Truncated YUY2 frame".into());
+            }
+            for i in 0..(pixels / 2) {
+                let s = i * 4;
+                let y0 = data[s] as f32 / 255.0;
+                let u = data[s + 1] as f32 / 255.0;
+                let y1 = data[s + 2] as f32 / 255.0;
+                let v = data[s + 3] as f32 / 255.0;
+                rgb[i * 2] = yuv_bt709_to_rgb(y0, u, v);
+                rgb[i * 2 + 1] = yuv_bt709_to_rgb(y1, u, v);
+            }
+        }
+        PixelFormat::Nv12 => {
+            let y_len = pixels;
+            let uv_len = (w / 2) * (h / 2) * 2;
+            if data.len() < y_len + uv_len {
+                return Err("Truncated NV12 frame".into());
+            }
+            let y_plane = &data[..y_len];
+            let uv_plane = &data[y_len..];
+            for y in 0..h {
+                let uv_row = (y / 2) * w;
+                for x in 0..w {
+                    let yv = y_plane[y * w + x] as f32 / 255.0;
+                    let uv_idx = uv_row + (x & !1);
+                    let u = uv_plane[uv_idx] as f32 / 255.0;
+                    let v = uv_plane[uv_idx + 1] as f32 / 255.0;
+                    rgb[y * w + x] = yuv_bt709_to_rgb(yv, u, v);
+                }
+            }
+        }
     }
 
-    let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
-    for (src, dst) in bgra.chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
-        dst[0] = src[2];
-        dst[1] = src[1];
-        dst[2] = src[0];
-        dst[3] = 255;
+    Ok(rgb)
+}
+
+/// Saves a captured frame as PNG with the active GPU image tuning applied,
+/// and copies it to the system clipboard on Windows, Linux, and macOS.
+pub fn save_screenshot_frame(
+    width: u32,
+    height: u32,
+    format: PixelFormat,
+    data: &[u8],
+    cfg: ImageSettings,
+) -> Result<(String, PathBuf), String> {
+    if width == 0 || height == 0 {
+        return Err("Empty frame".into());
+    }
+
+    let base = decode_frame_to_rgb_f32(width, height, format, data)?;
+    let w = width as usize;
+    let h = height as usize;
+
+    let sharpness = cfg.sharpness as f32 / 100.0;
+    let contrast = cfg.contrast as f32 / 100.0;
+    let brightness = cfg.brightness as f32 / 100.0;
+    let saturation = cfg.saturation as f32 / 100.0;
+
+    let mut rgba = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let ym = y.saturating_sub(1);
+        let yp = (y + 1).min(h - 1);
+        for x in 0..w {
+            let xm = x.saturating_sub(1);
+            let xp = (x + 1).min(w - 1);
+
+            let mut c = base[y * w + x];
+
+            if sharpness > 0.005 {
+                let n = base[ym * w + x];
+                let s = base[yp * w + x];
+                let e = base[y * w + xp];
+                let wv = base[y * w + xm];
+                let k = sharpness * 1.75;
+                for ch in 0..3 {
+                    let neigh = (n[ch] + s[ch] + e[ch] + wv[ch]) * 0.25;
+                    c[ch] = c[ch] + (c[ch] - neigh) * k;
+                }
+            }
+
+            if cfg.full_range {
+                for ch in 0..3 {
+                    c[ch] = (c[ch] - (16.0 / 255.0)) * (255.0 / 219.0);
+                }
+            }
+
+            for ch in 0..3 {
+                c[ch] = (c[ch] - 0.5) * contrast + 0.5 + brightness;
+            }
+
+            let luma = c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
+            let idx = (y * w + x) * 4;
+            for ch in 0..3 {
+                let v = (luma + (c[ch] - luma) * saturation).clamp(0.0, 1.0);
+                rgba[idx + ch] = (v * 255.0).round() as u8;
+            }
+            rgba[idx + 3] = 255;
+        }
     }
 
     let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
-        ImageBuffer::from_raw(width, height, rgba).ok_or("Invalid image dimensions")?;
+        ImageBuffer::from_raw(width, height, rgba.clone()).ok_or("Invalid image dimensions")?;
 
     let dir = captures_dir();
     let stamp = Local::now().format("%Y-%m-%d_%H-%M-%S");
@@ -132,7 +295,25 @@ pub fn save_screenshot_bgra(
 
     #[cfg(windows)]
     {
-        let _ = copy_bgra_to_clipboard(width, height, bgra);
+        let mut bgra = vec![0u8; rgba.len()];
+        for (s, d) in rgba.chunks_exact(4).zip(bgra.chunks_exact_mut(4)) {
+            d[0] = s[2];
+            d[1] = s[1];
+            d[2] = s[0];
+            d[3] = 255;
+        }
+        let _ = copy_bgra_to_clipboard(width, height, &bgra);
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Ok(mut cb) = arboard::Clipboard::new() {
+            let _ = cb.set_image(arboard::ImageData {
+                width: w,
+                height: h,
+                bytes: std::borrow::Cow::Owned(rgba),
+            });
+        }
     }
 
     Ok((filename, path))
@@ -163,7 +344,7 @@ fn copy_bgra_to_clipboard(width: u32, height: u32, bgra: &[u8]) -> Result<(), St
         let header = BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: width as i32,
-            biHeight: -(height as i32), // top-down DIB
+            biHeight: -(height as i32),
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB.0,
@@ -247,7 +428,6 @@ pub fn apply_in_place_update(staged_binary: &Path, relaunch: bool) {
         let old_exe = current_exe.with_extension("old");
         let _ = fs::remove_file(&old_exe);
 
-        // Windows allows renaming a running .exe on the same volume, enabling an instant atomic swap.
         let swapped_directly = fs::rename(&current_exe, &old_exe).is_ok() && {
             let placed = fs::rename(staged_binary, &current_exe).is_ok()
                 || (fs::copy(staged_binary, &current_exe).is_ok() && {
@@ -255,7 +435,6 @@ pub fn apply_in_place_update(staged_binary: &Path, relaunch: bool) {
                     true
                 });
             if !placed {
-                // Rollback if copy/rename failed
                 let _ = fs::rename(&old_exe, &current_exe);
             }
             placed
@@ -269,7 +448,6 @@ pub fn apply_in_place_update(staged_binary: &Path, relaunch: bool) {
             return;
         }
 
-        // Fallback: hidden background helper waits ~1s for process exit, swaps binary, and optionally relaunches
         let src = staged_binary.to_string_lossy();
         let dst = current_exe.to_string_lossy();
         let cmd = if relaunch {
@@ -286,12 +464,11 @@ pub fn apply_in_place_update(staged_binary: &Path, relaunch: bool) {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(staged_binary, fs::Permissions::from_mode(0o755));
 
-        // On Linux, rename/replace over a running binary works if we have write permission
         let swapped = fs::rename(staged_binary, &current_exe).is_ok()
             || (fs::copy(staged_binary, &current_exe).is_ok() && {
                 let _ = fs::remove_file(staged_binary);
@@ -306,7 +483,7 @@ pub fn apply_in_place_update(staged_binary: &Path, relaunch: bool) {
             return;
         }
 
-        // If installed system-wide (/usr/bin/camlink-player), elevate only the single binary copy
+        #[cfg(target_os = "linux")]
         if relaunch {
             let _ = std::process::Command::new("pkexec")
                 .args([
@@ -323,7 +500,7 @@ pub fn apply_in_place_update(staged_binary: &Path, relaunch: bool) {
         }
     }
 
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = (staged_binary, relaunch, current_exe);
     }
