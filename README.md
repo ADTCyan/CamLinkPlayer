@@ -1,71 +1,71 @@
 # CamLink Player
 
-**Moniteur console et carte d'acquisition HDMI ultra-basse latence — Windows & Linux (Rust natif).**
+**Ultra-low latency console and HDMI capture card monitor for Windows and Linux — written in native Rust.**
 
-CamLink Player permet de jouer sur PS5, Nintendo Switch, Xbox ou toute autre source HDMI directement sur votre écran PC via une carte d'acquisition USB (Elgato Cam Link, Ugreen, AverMedia, MS2109/MS2130, ShadowCast, etc.).
+CamLink Player lets you play PS5, Nintendo Switch, Xbox, or any HDMI source directly on your PC monitor through a USB capture card (Elgato Cam Link, Ugreen, AverMedia, MS2109/MS2130, ShadowCast, etc.).
 
-Entièrement réécrit de zéro en **Rust natif** pour la **v2.0.0** (sans Electron ni Chromium), l'application pèse ~6 Mo, démarre instantanément et repose directement sur les API système (Windows Media Foundation, WASAPI, V4L2, OpenGL).
+Rewritten from scratch in **native Rust** for **v2.0.0** (no Electron or Chromium), the application is ~6 MB, starts instantly, and talks directly to native OS APIs (Windows Media Foundation, WASAPI, V4L2, OpenGL).
 
 ---
 
-## Téléchargement & Installation
+## Download & Installation
 
-Téléchargez la dernière version depuis la page [**Releases**](https://github.com/ADTCyan/CamLinkPlayer/releases/latest) :
+Download the latest release from the [**Releases**](https://github.com/ADTCyan/CamLinkPlayer/releases/latest) page:
 
 ### Windows (x64)
-- **Installeur (recommandé)** : `CamLinkPlayer-Setup-2.0.0.exe` — assistant d'installation FR/EN, raccourcis Menu Démarrer et Bureau, désinstalleur Windows intégré.
-- **Version portable** : `CamLinkPlayer-windows-x64.exe` — exécutable autonome sans installation.
+- **Installer (recommended)**: `CamLinkPlayer-Setup-2.0.0.exe` — bilingual EN/FR setup wizard, Start Menu and Desktop shortcuts, integrated Windows uninstaller.
+- **Portable**: `CamLinkPlayer-windows-x64.exe` — standalone executable, no installation required.
 
 ### Linux (Debian / Ubuntu x64)
-- **Paquet `.deb`** :
+- **`.deb` package**:
   ```bash
   sudo apt install ./camlink-player_2.0.0_amd64.deb
   ```
-- **Binaire autonome** : `camlink-player-linux-x64` (`chmod +x camlink-player-linux-x64 && ./camlink-player-linux-x64`).
+- **Standalone binary**: `camlink-player-linux-x64` (`chmod +x camlink-player-linux-x64 && ./camlink-player-linux-x64`).
 
 ---
 
-## Fonctionnalités (v2.0.0)
+## Features (v2.0.0)
 
-- **Capture vidéo native basse latence**
-  - **Windows** : Windows Media Foundation (`MF_LOW_LATENCY`) avec négociation automatique des formats (`1080p60`, `720p60`, `1080p120`, `1440p60`, `4K60`, `Auto`).
-  - **Linux** : Video4Linux2 (`V4L2`, MJPG & YUYV) avec détection automatique des cartes d'acquisition USB.
-  - Reconnexion rapide (`R`) et détection automatique de perte de signal.
-- **Rendu GPU OpenGL en une passe**
-  - Mode **GPU Direct** (latence minimale, sans VSync sous Windows) ou **VSync Fluide** (sans tearing).
-  - Traitement d'image GPU temps réel sans latence ajoutée : **Plage RGB complète (`16–235 → 0–255`)** pour des noirs HDMI profonds, **Netteté GPU (CAS)**, Contraste, Saturation, Luminosité et format d'écran (`16:9 intégral`, `Remplir`, `Étirer`).
-- **Audio basse latence & routage**
-  - **Windows (WASAPI)** et **Linux (ALSA / PipeWire / PulseAudio via CPAL)**.
-  - Sélection libre de l'entrée audio (ou mode sans audio) et de la sortie audio PC (casque, haut-parleurs ou sortie système par défaut).
-  - Volume (`0–100%`), muet (`M`), compensation de synchronisation audio (`0–250 ms` avec raccourcis `0 ms`, `35 ms`, `65 ms`) et mesure de latence en direct.
-- **Interface sobre et discrète**
-  - Dock flottant minimaliste à masquage automatique avec 4 onglets (*Flux*, *Audio*, *Image*, *Système*).
-  - HUD de télémétrie compact (résolution, FPS, frame time en `ms`, mode GPU, latence audio) épinglable (`T`).
-  - Captures d'écran PNG instantanées (`S`) enregistrées dans `Pictures/CamLink Captures` et copiées automatiquement dans le presse-papiers.
-  - Toujours au premier plan (`P`), anti-mise en veille de l'écran, priorité processus élevée, persistance des réglages et interface bilingue **Français / English**.
-- **Mises à jour silencieuses en arrière-plan**
-  - Vérification automatique des nouvelles releases sur GitHub au démarrage (ou manuellement dans *Système*).
-  - Téléchargement en arrière-plan du seul binaire mis à jour, **sans assistant de réinstallation** : appliquez immédiatement via le bouton *Redémarrer* ou automatiquement à la fermeture de l'application.
+- **Native Low-Latency Video Capture**
+  - **Windows**: Windows Media Foundation (`MF_LOW_LATENCY`) with automatic format negotiation (`1080p60`, `720p60`, `1080p120`, `1440p60`, `4K60`, `Auto`).
+  - **Linux**: Video4Linux2 (`V4L2`, MJPG and YUYV) with automatic USB capture card detection.
+  - Instant stream reconnect (`R`) and automatic signal-loss detection.
+- **Single-Pass OpenGL GPU Rendering**
+  - Switch between **GPU Direct** (lowest latency, no VSync on Windows) and **Smooth VSync** (tear-free).
+  - Zero-latency real-time GPU picture tuning: **Full RGB Range (`16-235` to `0-255`)** for deep HDMI blacks, **GPU Sharpness (CAS)**, Contrast, Saturation, Brightness, and aspect ratio modes (`16:9 Fit`, `Fill`, `Stretch`).
+- **Low-Latency Audio & Output Routing**
+  - **Windows (WASAPI)** and **Linux (ALSA / PipeWire / PulseAudio via CPAL)**.
+  - Select any capture audio input (or none) and route to any PC output device (headset, speakers, or system default).
+  - Volume (`0-100%`), Mute (`M`), audio sync offset (`0-250 ms` with `0 ms`, `35 ms`, `65 ms` presets), and live audio latency telemetry.
+- **Sober, Minimal Interface**
+  - Auto-hiding floating bottom dock with 4 tabs (*Stream*, *Audio*, *Picture*, *System*) and crisp vector icons.
+  - Compact telemetry HUD (resolution, FPS, frame time in `ms`, GPU mode, audio latency) with pin toggle (`T`).
+  - Instant PNG screenshots (`S`) saved to `Pictures/CamLink Captures` and copied to the clipboard.
+  - Always-on-Top (`P`), display sleep prevention, elevated process priority, persistent settings, and bilingual **English / French** UI.
+- **Silent Background Updates**
+  - Automatically checks GitHub Releases on startup (or manually in *System*).
+  - Downloads only the updated binary in the background with **no reinstall wizard**: apply immediately via the *Restart* button or automatically when closing the app.
 
 ---
 
-## Raccourcis clavier
+## Keyboard Shortcuts
 
-| Touche | Action |
+| Key | Action |
 | :--- | :--- |
-| `F` / Double-clic | Basculer en plein écran |
-| `Esc` | Fermer le panneau ou quitter le plein écran |
-| `M` | Couper / réactiver le son |
-| `+` / `-` | Ajuster le volume (±5%) |
-| `S` | Capture d'écran PNG (disque + presse-papiers) |
-| `T` | Épingler / masquer automatiquement le HUD télémétrie |
-| `P` | Toujours au premier plan |
-| `R` | Reconnecter le flux vidéo |
-| `H` | Afficher / masquer l'interface |
+| `F` / Double-click | Toggle fullscreen |
+| `Esc` | Close panel or exit fullscreen |
+| `M` | Mute / unmute audio |
+| `+` / `-` | Adjust volume (±5%) |
+| `S` | Instant PNG screenshot (disk + clipboard) |
+| `T` | Pin / auto-hide telemetry HUD |
+| `P` | Toggle Always-on-Top |
+| `R` | Reconnect video stream |
+| `H` | Show / hide interface |
 
 ---
 
-## Compilation depuis les sources
+## Building from Source
 
 ### Windows (MSVC)
 
@@ -80,7 +80,7 @@ sudo apt install build-essential pkg-config libasound2-dev libclang-dev
 cargo build --release
 ```
 
-### Générer les installeurs (`.exe` NSIS & `.deb`) depuis Linux
+### Build Windows (`.exe` NSIS) & Linux (`.deb`) Installers from Linux
 
 ```bash
 sudo apt install gcc-mingw-w64-x86-64 nsis
@@ -90,10 +90,10 @@ cargo build --release --target x86_64-pc-windows-gnu
 ./packaging/build-installers.sh
 ```
 
-Les installeurs sont générés dans `dist/` (`CamLinkPlayer-Setup-2.0.0.exe` et `camlink-player_2.0.0_amd64.deb`).
+Installers are generated in `dist/` (`CamLinkPlayer-Setup-2.0.0.exe` and `camlink-player_2.0.0_amd64.deb`).
 
 ---
 
-## Licence
+## License
 
-[ISC](LICENSE) — © ADTCyan
+ISC — © ADTCyan
