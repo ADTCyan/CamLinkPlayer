@@ -117,19 +117,24 @@ jobs:
             dist/camlink-player-linux-x64
 
   build-macos:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Build release binary
-        run: cargo build --release
+      - name: Build release binary (Apple Silicon arm64)
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          mkdir -p target/release
+          cp target/aarch64-apple-darwin/release/camlink-player target/release/camlink-player
 
       - name: Build macOS .dmg installer
         run: |
