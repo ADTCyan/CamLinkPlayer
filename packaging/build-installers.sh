@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="2.0.1"
+VERSION="2.0.2"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 mkdir -p "$DIST_DIR"
@@ -28,7 +28,7 @@ Priority: optional
 Architecture: amd64
 Installed-Size: ${INSTALLED_KB}
 Depends: libc6, libasound2t64 | libasound2, libgl1
-Maintainer: ADTCyan <ADTCyan@users.noreply.github.com>
+Maintainer: ADT <contact@adt-app.fr>
 Description: Ultra-low latency console & HDMI capture card monitor
  Native Rust HDMI capture monitor with GPU image processing,
  low-latency audio routing, live telemetry HUD, and instant PNG screenshots.

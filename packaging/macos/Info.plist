@@ -22,6 +22,8 @@
     <string>__VERSION__</string>
     <key>LSMinimumSystemVersion</key>
     <string>12.0</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright (c) ADT</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSCameraUsageDescription</key>

@@ -1,7 +1,7 @@
 !include "MUI2.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "2.0.1"
+  !define APP_VERSION "2.0.2"
 !endif
 !ifndef EXE_PATH
   !define EXE_PATH "..\..\target\x86_64-pc-windows-gnu\release\camlink-player.exe"
@@ -11,7 +11,7 @@
 !endif
 
 !define APP_NAME "CamLink Player"
-!define APP_PUBLISHER "ADTCyan"
+!define APP_PUBLISHER "ADT"
 !define APP_EXE "CamLinkPlayer.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\CamLinkPlayer"
 
@@ -36,6 +36,17 @@ SetCompressor /SOLID lzma
 
 !insertmacro MUI_LANGUAGE "French"
 !insertmacro MUI_LANGUAGE "English"
+
+!ifndef VI_VERSION
+  !define VI_VERSION "${APP_VERSION}.0"
+!endif
+VIProductVersion "${VI_VERSION}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductName" "${APP_NAME}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "CompanyName" "${APP_PUBLISHER}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "LegalCopyright" "Copyright (c) ${APP_PUBLISHER}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "FileDescription" "${APP_NAME} Installer"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "FileVersion" "${VI_VERSION}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductVersion" "${VI_VERSION}"
 
 Section "CamLink Player" SecMain
   SetOutPath "$INSTDIR"

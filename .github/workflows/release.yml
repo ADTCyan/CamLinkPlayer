@@ -29,10 +29,27 @@ jobs:
       - name: Build release binary
         run: cargo build --release --target x86_64-pc-windows-msvc
 
+      - name: Sign Windows executable (Authenticode)
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64)) {
+            Write-Host "WINDOWS_CERT_PFX_BASE64 secret not set — skipping Authenticode signing."
+            exit 0
+          }
+          $certPath = "$env:RUNNER_TEMP\codesign.pfx"
+          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          & $signtool.FullName sign /fd SHA256 /f $certPath /p $env:WINDOWS_CERT_PASSWORD /tr http://timestamp.digicert.com /td SHA256 "target\x86_64-pc-windows-msvc\release\camlink-player.exe"
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE" }
+
       - name: Build NSIS Windows installer (.exe) and stage raw update binary
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "2.0.1" }
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "2.0.2" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $exePath = (Resolve-Path "target\x86_64-pc-windows-msvc\release\camlink-player.exe").Path
           Copy-Item $exePath "dist\CamLinkPlayer-windows-x64.exe"
@@ -42,6 +59,24 @@ jobs:
           }
           $outFile = Join-Path (Resolve-Path "dist").Path "CamLinkPlayer-Setup-${version}.exe"
           & $makensis "/DAPP_VERSION=${version}" "/DEXE_PATH=${exePath}" "/DOUT_FILE=${outFile}" "packaging\windows\installer.nsi"
+
+      - name: Sign Windows NSIS installer (Authenticode)
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64)) {
+            exit 0
+          }
+          $certPath = "$env:RUNNER_TEMP\codesign.pfx"
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          foreach ($installer in Get-ChildItem "dist\CamLinkPlayer-Setup-*.exe") {
+            & $signtool.FullName sign /fd SHA256 /f $certPath /p $env:WINDOWS_CERT_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $installer.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE" }
+          }
+          Remove-Item $certPath -Force -ErrorAction SilentlyContinue
 
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
@@ -99,7 +134,7 @@ jobs:
       - name: Build macOS .dmg installer
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VERSION="2.0.1"; fi
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VERSION="2.0.2"; fi
           chmod +x packaging/macos/build-dmg.sh
           ./packaging/macos/build-dmg.sh "$VERSION"
 
