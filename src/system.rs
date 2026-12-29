@@ -311,7 +311,7 @@ mod win_fullscreen {
                 };
                 let _ = SetWindowPos(
                     hwnd,
-                    Some(z_order),
+                    z_order,
                     x,
                     y,
                     w,
@@ -341,7 +341,7 @@ mod win_fullscreen {
                 };
                 let _ = SetWindowPos(
                     hwnd,
-                    Some(z_order),
+                    z_order,
                     0,
                     0,
                     0,
