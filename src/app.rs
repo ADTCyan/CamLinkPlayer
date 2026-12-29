@@ -310,7 +310,20 @@ impl CamLinkApp {
 
     fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
         self.is_fullscreen = !self.is_fullscreen;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
+        #[cfg(windows)]
+        {
+            if !system::set_windows_borderless_fullscreen(
+                self.is_fullscreen,
+                self.settings.always_on_top,
+            ) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
+        }
+        ctx.request_repaint();
     }
 
     fn toggle_always_on_top(&mut self, ctx: &egui::Context) {
@@ -1616,8 +1629,11 @@ impl eframe::App for CamLinkApp {
         ctx.input(|i| {
             let vp = &i.viewport();
             let maximized = vp.maximized.unwrap_or(false);
-            let fullscreen = vp.fullscreen.unwrap_or(false);
-            self.is_fullscreen = fullscreen;
+            #[cfg(not(windows))]
+            {
+                self.is_fullscreen = vp.fullscreen.unwrap_or(false);
+            }
+            let fullscreen = self.is_fullscreen;
             if !maximized && !fullscreen {
                 if let Some(outer) = vp.outer_rect {
                     self.settings.window_bounds.x = Some(outer.min.x);
@@ -1628,7 +1644,7 @@ impl eframe::App for CamLinkApp {
                     self.settings.window_bounds.height = inner.height().max(360.0);
                 }
                 self.settings.window_bounds.is_maximized = false;
-            } else if maximized {
+            } else if maximized && !fullscreen {
                 self.settings.window_bounds.is_maximized = true;
             }
         });

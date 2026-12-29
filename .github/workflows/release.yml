@@ -49,7 +49,7 @@ jobs:
       - name: Build NSIS Windows installer (.exe) and stage raw update binary
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "2.0.2" }
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "2.0.3" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $exePath = (Resolve-Path "target\x86_64-pc-windows-msvc\release\camlink-player.exe").Path
           Copy-Item $exePath "dist\CamLinkPlayer-windows-x64.exe"
@@ -139,7 +139,7 @@ jobs:
       - name: Build macOS .dmg installer
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VERSION="2.0.2"; fi
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VERSION="2.0.3"; fi
           chmod +x packaging/macos/build-dmg.sh
           ./packaging/macos/build-dmg.sh "$VERSION"
 

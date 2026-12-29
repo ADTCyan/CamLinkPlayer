@@ -1,6 +1,6 @@
 [package]
 name = "camlink-player"
-version = "2.0.2"
+version = "2.0.3"
 edition = "2021"
 description = "Ultra-low latency native console & HDMI capture card monitor in Rust."
 authors = ["ADT"]

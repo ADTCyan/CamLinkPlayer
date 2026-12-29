@@ -109,6 +109,253 @@ pub fn apply_windows_dark_titlebar() {
     }
 }
 
+/// Toggles DWM-composited borderless fullscreen on Windows.
+///
+/// Standard `winit` borderless fullscreen sizes the OpenGL (WGL) window to the exact
+/// monitor scanout rectangle and calls `ITaskbarList2::MarkFullscreenWindow`, which causes
+/// NVIDIA/AMD OpenGL ICD drivers to bypass DWM composition (Direct Flip / Exclusive mode).
+/// When DWM is bypassed, Discord and Windows Graphics Capture (WGC) stop receiving new
+/// window frames and the stream freezes on the last frame.
+///
+/// Extending the borderless window by 1 pixel onto a non-adjacent monitor edge keeps the
+/// OpenGL surface strictly inside DWM composition (fixing Discord/OBS window capture)
+/// while hiding the taskbar and avoiding any visible gap or bleed onto other monitors.
+#[cfg(windows)]
+pub fn set_windows_borderless_fullscreen(enable: bool, always_on_top: bool) -> bool {
+    win_fullscreen::set_borderless_fullscreen(enable, always_on_top)
+}
+
+#[cfg(windows)]
+mod win_fullscreen {
+    use std::mem::size_of;
+    use std::sync::Mutex;
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowLongW, GetWindowPlacement, GetWindowTextW, GetWindowThreadProcessId,
+        IsWindowVisible, SetWindowLongW, SetWindowPlacement, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
+        HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOOWNERZORDER,
+        SWP_NOSIZE, SWP_SHOWWINDOW, WINDOWPLACEMENT, WS_CAPTION, WS_EX_CLIENTEDGE,
+        WS_EX_DLGMODALFRAME, WS_EX_STATICEDGE, WS_EX_TOPMOST, WS_EX_WINDOWEDGE, WS_MAXIMIZE,
+        WS_MAXIMIZEBOX, WS_MINIMIZE, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        WS_VISIBLE,
+    };
+
+    struct SavedWindowState {
+        style: i32,
+        ex_style: i32,
+        placement: WINDOWPLACEMENT,
+    }
+
+    static SAVED_STATE: Mutex<Option<SavedWindowState>> = Mutex::new(None);
+
+    struct FindWindowCtx {
+        pid: u32,
+        titled_hwnd: Option<HWND>,
+        fallback_hwnd: Option<HWND>,
+    }
+
+    unsafe extern "system" fn find_window_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut FindWindowCtx);
+        let mut win_pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut win_pid));
+        if win_pid == ctx.pid && IsWindowVisible(hwnd).as_bool() {
+            let mut buf = [0u16; 128];
+            let len = GetWindowTextW(hwnd, &mut buf);
+            if len > 0 {
+                let title = String::from_utf16_lossy(&buf[..len as usize]);
+                if title.contains("CamLink Player") {
+                    ctx.titled_hwnd = Some(hwnd);
+                    return BOOL(0);
+                }
+            }
+            if ctx.fallback_hwnd.is_none() {
+                ctx.fallback_hwnd = Some(hwnd);
+            }
+        }
+        BOOL(1)
+    }
+
+    unsafe fn find_main_hwnd() -> Option<HWND> {
+        let mut ctx = FindWindowCtx {
+            pid: GetCurrentProcessId(),
+            titled_hwnd: None,
+            fallback_hwnd: None,
+        };
+        let _ = EnumWindows(
+            Some(find_window_cb),
+            LPARAM(&mut ctx as *mut FindWindowCtx as isize),
+        );
+        ctx.titled_hwnd.or(ctx.fallback_hwnd)
+    }
+
+    unsafe extern "system" fn collect_monitors_cb(
+        _hmon: HMONITOR,
+        _hdc: HDC,
+        lprc: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
+        if !lprc.is_null() {
+            let list = &mut *(lparam.0 as *mut Vec<RECT>);
+            list.push(*lprc);
+        }
+        BOOL(1)
+    }
+
+    fn compute_dwm_safe_rect(mon: RECT, all_monitors: &[RECT]) -> (i32, i32, i32, i32) {
+        let w = mon.right - mon.left;
+        let h = mon.bottom - mon.top;
+
+        let touches_bottom = all_monitors.iter().any(|r| {
+            *r != mon && r.top == mon.bottom && r.left < mon.right && r.right > mon.left
+        });
+        if !touches_bottom {
+            return (mon.left, mon.top, w, h + 1);
+        }
+
+        let touches_top = all_monitors.iter().any(|r| {
+            *r != mon && r.bottom == mon.top && r.left < mon.right && r.right > mon.left
+        });
+        if !touches_top {
+            return (mon.left, mon.top - 1, w, h + 1);
+        }
+
+        let touches_right = all_monitors.iter().any(|r| {
+            *r != mon && r.left == mon.right && r.top < mon.bottom && r.bottom > mon.top
+        });
+        if !touches_right {
+            return (mon.left, mon.top, w + 1, h);
+        }
+
+        let touches_left = all_monitors.iter().any(|r| {
+            *r != mon && r.right == mon.left && r.top < mon.bottom && r.bottom > mon.top
+        });
+        if !touches_left {
+            return (mon.left - 1, mon.top, w + 1, h);
+        }
+
+        (mon.left, mon.top, w, h + 1)
+    }
+
+    pub fn set_borderless_fullscreen(enable: bool, always_on_top: bool) -> bool {
+        unsafe {
+            let Some(hwnd) = find_main_hwnd() else {
+                return false;
+            };
+
+            let mut saved_guard = SAVED_STATE.lock().unwrap();
+
+            if enable {
+                let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                    return false;
+                }
+
+                if saved_guard.is_none() {
+                    let style = GetWindowLongW(hwnd, GWL_STYLE);
+                    let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+                    let mut placement = WINDOWPLACEMENT {
+                        length: size_of::<WINDOWPLACEMENT>() as u32,
+                        ..Default::default()
+                    };
+                    let _ = GetWindowPlacement(hwnd, &mut placement);
+                    *saved_guard = Some(SavedWindowState {
+                        style,
+                        ex_style,
+                        placement,
+                    });
+                }
+
+                let mut all_monitors: Vec<RECT> = Vec::new();
+                let _ = EnumDisplayMonitors(
+                    None,
+                    None,
+                    Some(collect_monitors_cb),
+                    LPARAM(&mut all_monitors as *mut Vec<RECT> as isize),
+                );
+
+                let (x, y, w, h) = compute_dwm_safe_rect(mi.rcMonitor, &all_monitors);
+
+                let cur_style = GetWindowLongW(hwnd, GWL_STYLE);
+                let strip_style = (WS_CAPTION
+                    | WS_THICKFRAME
+                    | WS_MINIMIZEBOX
+                    | WS_MAXIMIZEBOX
+                    | WS_SYSMENU
+                    | WS_MAXIMIZE
+                    | WS_MINIMIZE)
+                    .0 as i32;
+                let new_style = (cur_style & !strip_style) | (WS_POPUP | WS_VISIBLE).0 as i32;
+                SetWindowLongW(hwnd, GWL_STYLE, new_style);
+
+                let cur_ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+                let strip_ex = (WS_EX_DLGMODALFRAME
+                    | WS_EX_CLIENTEDGE
+                    | WS_EX_STATICEDGE
+                    | WS_EX_WINDOWEDGE)
+                    .0 as i32;
+                SetWindowLongW(hwnd, GWL_EXSTYLE, cur_ex & !strip_ex);
+
+                let z_order = if always_on_top {
+                    HWND_TOPMOST
+                } else {
+                    HWND_TOP
+                };
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(z_order),
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+                );
+                true
+            } else {
+                let Some(saved) = saved_guard.take() else {
+                    return false;
+                };
+
+                SetWindowLongW(hwnd, GWL_STYLE, saved.style);
+                let mut restored_ex = saved.ex_style;
+                if always_on_top {
+                    restored_ex |= WS_EX_TOPMOST.0 as i32;
+                } else {
+                    restored_ex &= !(WS_EX_TOPMOST.0 as i32);
+                }
+                SetWindowLongW(hwnd, GWL_EXSTYLE, restored_ex);
+
+                let _ = SetWindowPlacement(hwnd, &saved.placement);
+                let z_order = if always_on_top {
+                    HWND_TOPMOST
+                } else {
+                    HWND_NOTOPMOST
+                };
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(z_order),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+                );
+                drop(saved_guard);
+                super::apply_windows_dark_titlebar();
+                true
+            }
+        }
+    }
+}
+
 pub fn open_path_or_url(target: &str) {
     #[cfg(windows)]
     unsafe {
