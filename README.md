@@ -13,16 +13,16 @@ Rewritten from scratch in **native Rust** for **v2.0.0** (no Electron or Chromiu
 Download the latest release from the [**Releases**](https://github.com/ADTCyan/CamLinkPlayer/releases/latest) page:
 
 ### Windows (x64)
-- **Installer (recommended)**: `CamLinkPlayer-Setup-2.0.5.exe` — bilingual EN/FR setup wizard, Start Menu and Desktop shortcuts, integrated Windows uninstaller.
+- **Installer (recommended)**: `CamLinkPlayer-Setup-2.0.6.exe` — bilingual EN/FR setup wizard, Start Menu and Desktop shortcuts, integrated Windows uninstaller.
 - **Portable**: `CamLinkPlayer-windows-x64.exe` — standalone executable, no installation required.
 
 ### macOS (Apple Silicon)
-- **Disk image (`.dmg`)**: `CamLinkPlayer-2.0.5-macos.dmg` — drag **CamLink Player** to your `Applications` folder.
+- **Disk image (`.dmg`)**: `CamLinkPlayer-2.0.6-macos.dmg` — drag **CamLink Player** to your `Applications` folder.
 
 ### Linux (Debian / Ubuntu x64)
 - **`.deb` package**:
   ```bash
-  sudo apt install ./camlink-player_2.0.5_amd64.deb
+  sudo apt install ./camlink-player_2.0.6_amd64.deb
   ```
 - **Standalone binary**: `camlink-player-linux-x64` (`chmod +x camlink-player-linux-x64 && ./camlink-player-linux-x64`).
 
@@ -93,7 +93,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 ./packaging/build-installers.sh
 ```
 
-Installers are generated in `dist/` (`CamLinkPlayer-Setup-2.0.5.exe` and `camlink-player_2.0.5_amd64.deb`).
+Installers are generated in `dist/` (`CamLinkPlayer-Setup-2.0.6.exe` and `camlink-player_2.0.6_amd64.deb`).
 
 ---
 
