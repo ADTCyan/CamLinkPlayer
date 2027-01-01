@@ -4,12 +4,12 @@ use crate::config::{
     AppSettings, AspectMode, ImageSettings, Language, RenderMode, ResolutionPreset,
 };
 use crate::i18n::{self, aspect_label, preset_label, render_mode_label, render_mode_short};
-use crate::renderer::VideoGpuRenderer;
+use crate::renderer::{VideoGpuResources, VideoPaintCallback};
 use crate::system;
 use crate::updater::{UpdateEvent, Updater, CURRENT_VERSION};
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Vec2};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // Sober dark neutral palette
@@ -72,7 +72,6 @@ pub struct CamLinkApp {
     settings: AppSettings,
     capture: VideoCapture,
     audio: AudioPipeline,
-    gpu_renderer: Arc<Mutex<Option<VideoGpuRenderer>>>,
     updater: Updater,
 
     video_devices: Vec<VideoDevice>,
@@ -101,16 +100,19 @@ impl CamLinkApp {
     pub fn new(cc: &eframe::CreationContext<'_>, settings: AppSettings) -> Self {
         configure_theme(&cc.egui_ctx);
 
-        let gpu_renderer = cc
-            .gl
-            .as_ref()
-            .and_then(|gl| VideoGpuRenderer::new(gl).ok());
+        if let Some(wgpu_render_state) = cc.wgpu_render_state.as_ref() {
+            let resources = VideoGpuResources::new(wgpu_render_state);
+            wgpu_render_state
+                .renderer
+                .write()
+                .callback_resources
+                .insert(resources);
+        }
 
         let mut app = Self {
             settings,
             capture: VideoCapture::new(),
             audio: AudioPipeline::new(),
-            gpu_renderer: Arc::new(Mutex::new(gpu_renderer)),
             updater: Updater::new(),
 
             video_devices: Vec::new(),
@@ -661,34 +663,17 @@ impl CamLinkApp {
                 }
 
                 if self.is_playing {
-                    let renderer_arc = Arc::clone(&self.gpu_renderer);
-                    let shared_frame = Arc::clone(&self.capture.shared);
-                    let image_cfg = self.settings.image;
-                    let aspect = self.settings.aspect_mode;
-                    let render_mode = self.settings.render_mode;
-                    let vp_w = rect.width();
-                    let vp_h = rect.height();
-
-                    let cb = eframe::egui_glow::CallbackFn::new(move |_info, painter| {
-                        if let Ok(mut guard) = renderer_arc.lock() {
-                            if let Some(renderer) = guard.as_mut() {
-                                renderer.paint(
-                                    painter.gl(),
-                                    vp_w,
-                                    vp_h,
-                                    &shared_frame,
-                                    image_cfg,
-                                    aspect,
-                                    render_mode,
-                                );
-                            }
-                        }
-                    });
-
-                    ui.painter().add(egui::PaintCallback {
+                    let cb = eframe::egui_wgpu::Callback::new_paint_callback(
                         rect,
-                        callback: Arc::new(cb),
-                    });
+                        VideoPaintCallback {
+                            shared_frame: Arc::clone(&self.capture.shared),
+                            image_cfg: self.settings.image,
+                            aspect: self.settings.aspect_mode,
+                            viewport_w: rect.width(),
+                            viewport_h: rect.height(),
+                        },
+                    );
+                    ui.painter().add(cb);
                 }
             });
     }
@@ -716,7 +701,7 @@ impl CamLinkApp {
                         ui.set_width(360.0);
                         ui.vertical_centered(|ui| {
                             ui.label(
-                                RichText::new("CamLink Player")
+                                RichText::new(format!("CamLink Player · v{CURRENT_VERSION}"))
                                     .size(11.0)
                                     .color(TEXT_MUTED)
                                     .strong(),
@@ -1039,6 +1024,31 @@ impl CamLinkApp {
                         .clicked()
                     {
                         self.toggle_fullscreen(ctx);
+                    }
+
+                    dock_divider(ui);
+
+                    // Discreet version badge (click to open System tab & check updates)
+                    let ver_btn = egui::Button::new(
+                        RichText::new(format!("v{CURRENT_VERSION}"))
+                            .size(11.0)
+                            .monospace()
+                            .color(TEXT_MUTED),
+                    )
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(6))
+                    .min_size(Vec2::new(44.0, 26.0));
+                    if ui
+                        .add(ver_btn)
+                        .on_hover_text(t.update_check)
+                        .clicked()
+                    {
+                        self.active_tab = if self.active_tab == Some(DrawerTab::System) {
+                            None
+                        } else {
+                            Some(DrawerTab::System)
+                        };
                     }
                 });
             });
@@ -1656,19 +1666,11 @@ impl eframe::App for CamLinkApp {
         });
     }
 
-    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         self.stop_stream();
         self.settings.save();
         system::prevent_display_sleep(false);
         system::restore_timer_resolution();
-
-        if let Some(gl) = gl {
-            if let Ok(mut guard) = self.gpu_renderer.lock() {
-                if let Some(mut renderer) = guard.take() {
-                    renderer.destroy(gl);
-                }
-            }
-        }
 
         // Automatically apply any downloaded background update on exit (no reinstall wizard)
         if let UpdateUiState::Ready { staged_path, .. } = &self.update_state {

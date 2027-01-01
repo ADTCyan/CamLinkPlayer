@@ -326,7 +326,6 @@ pub fn run_capture_loop(
 
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
-        let _mmcss = crate::system::register_mmcss_thread("Capture");
 
         let media_source = match find_media_source(&device_id) {
             Ok(s) => s,
