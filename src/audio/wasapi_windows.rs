@@ -248,6 +248,7 @@ pub fn run_audio_loop(
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
+    let _mmcss = crate::system::register_mmcss_thread("Pro Audio");
 
     // Outer auto-reconnect loop: handles Windows default output switches (e.g. plugging headset)
     // and transient device invalidations seamlessly.

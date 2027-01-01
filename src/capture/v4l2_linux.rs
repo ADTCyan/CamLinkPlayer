@@ -203,13 +203,8 @@ pub fn run_capture_loop(
         }
 
         if let Ok(mut guard) = shared.lock() {
-            guard.width = decoded_w;
-            guard.height = decoded_h;
-            guard.format = pix_fmt;
-            std::mem::swap(&mut guard.data, &mut local_buf);
-            guard.frame_id = guard.frame_id.wrapping_add(1);
-            guard.telemetry.width = decoded_w;
-            guard.telemetry.height = decoded_h;
+            let buf = std::mem::take(&mut local_buf);
+            local_buf = guard.publish_frame(decoded_w, decoded_h, pix_fmt, buf);
             if let Some(fps) = publish_fps {
                 guard.telemetry.fps = fps;
                 guard.telemetry.frame_time_ms = if avg_interval_ms > 0.0 {

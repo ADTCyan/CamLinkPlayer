@@ -26,6 +26,7 @@ fn main() -> eframe::Result<()> {
 
     system::cleanup_old_binary();
     system::elevate_process_priority();
+    let _mmcss_guard = system::register_mmcss_thread("Games");
     system::prevent_display_sleep(true);
 
     let settings = AppSettings::load();

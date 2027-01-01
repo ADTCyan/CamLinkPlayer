@@ -382,8 +382,14 @@ impl CamLinkApp {
             return;
         }
         let t = i18n::texts(self.settings.language);
-        if let Some((w, h, fmt, data)) = self.capture.snapshot_frame() {
-            match system::save_screenshot_frame(w, h, fmt, &data, self.settings.image) {
+        if let Some(frame) = self.capture.snapshot_frame() {
+            match system::save_screenshot_frame(
+                frame.width,
+                frame.height,
+                frame.format,
+                &frame.data,
+                self.settings.image,
+            ) {
                 Ok((filename, _)) => {
                     self.push_toast(
                         format!("{} ({})", t.toast_screenshot_saved, filename),
@@ -1654,10 +1660,11 @@ impl eframe::App for CamLinkApp {
         self.stop_stream();
         self.settings.save();
         system::prevent_display_sleep(false);
+        system::restore_timer_resolution();
 
         if let Some(gl) = gl {
             if let Ok(mut guard) = self.gpu_renderer.lock() {
-                if let Some(renderer) = guard.take() {
+                if let Some(mut renderer) = guard.take() {
                     renderer.destroy(gl);
                 }
             }

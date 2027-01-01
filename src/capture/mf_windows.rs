@@ -326,6 +326,7 @@ pub fn run_capture_loop(
 
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        let _mmcss = crate::system::register_mmcss_thread("Capture");
 
         let media_source = match find_media_source(&device_id) {
             Ok(s) => s,
@@ -489,13 +490,8 @@ pub fn run_capture_loop(
                 }
 
                 if let Ok(mut guard) = shared.lock() {
-                    guard.width = width;
-                    guard.height = height;
-                    guard.format = pix_fmt;
-                    std::mem::swap(&mut guard.data, &mut local_buf);
-                    guard.frame_id = guard.frame_id.wrapping_add(1);
-                    guard.telemetry.width = width;
-                    guard.telemetry.height = height;
+                    let buf = std::mem::take(&mut local_buf);
+                    local_buf = guard.publish_frame(width, height, pix_fmt, buf);
                     if let Some(fps) = publish_fps {
                         guard.telemetry.fps = fps;
                         guard.telemetry.frame_time_ms = if avg_interval_ms > 0.0 {

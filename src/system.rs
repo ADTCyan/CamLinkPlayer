@@ -51,10 +51,129 @@ pub fn captures_dir() -> PathBuf {
 pub fn elevate_process_priority() {
     #[cfg(windows)]
     unsafe {
-        use windows::Win32::System::Threading::{
-            GetCurrentProcess, SetPriorityClass, ABOVE_NORMAL_PRIORITY_CLASS,
+        use windows::core::PCSTR;
+        use windows::Win32::System::LibraryLoader::{
+            GetModuleHandleA, GetProcAddress, LoadLibraryA,
         };
-        let _ = SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+        use windows::Win32::System::Threading::{
+            GetCurrentProcess, GetCurrentThread, SetPriorityClass, SetThreadPriority,
+            ABOVE_NORMAL_PRIORITY_CLASS, THREAD_PRIORITY_ABOVE_NORMAL,
+        };
+
+        let proc = GetCurrentProcess();
+        let _ = SetPriorityClass(proc, ABOVE_NORMAL_PRIORITY_CLASS);
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+
+        // Elevate WDDM GPU scheduling priority so our ~0.2ms video shader is scheduled
+        // ahead of Discord's NVENC/AMF/QSV hardware encoder & Electron compositor.
+        if let Ok(gdi32) = GetModuleHandleA(PCSTR(b"gdi32.dll\0".as_ptr()))
+            .or_else(|_| LoadLibraryA(PCSTR(b"gdi32.dll\0".as_ptr())))
+        {
+            if let Some(func) = GetProcAddress(
+                gdi32,
+                PCSTR(b"D3DKMTSetProcessSchedulingPriorityClass\0".as_ptr()),
+            ) {
+                let set_gpu_prio: extern "system" fn(
+                    windows::Win32::Foundation::HANDLE,
+                    u32,
+                ) -> i32 = std::mem::transmute(func);
+                // 4 = D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH, 3 = ABOVE_NORMAL
+                if set_gpu_prio(proc, 4) != 0 {
+                    let _ = set_gpu_prio(proc, 3);
+                }
+            }
+        }
+
+        // Request 1 ms Windows timer resolution (default is 15.6 ms) for tight audio & frame pacing.
+        if let Ok(winmm) = LoadLibraryA(PCSTR(b"winmm.dll\0".as_ptr())) {
+            if let Some(func) = GetProcAddress(winmm, PCSTR(b"timeBeginPeriod\0".as_ptr())) {
+                let time_begin: extern "system" fn(u32) -> u32 = std::mem::transmute(func);
+                let _ = time_begin(1);
+            }
+        }
+    }
+}
+
+pub fn restore_timer_resolution() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::PCSTR;
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+        if let Ok(winmm) = GetModuleHandleA(PCSTR(b"winmm.dll\0".as_ptr())) {
+            if let Some(func) = GetProcAddress(winmm, PCSTR(b"timeEndPeriod\0".as_ptr())) {
+                let time_end: extern "system" fn(u32) -> u32 = std::mem::transmute(func);
+                let _ = time_end(1);
+            }
+        }
+    }
+}
+
+/// RAII guard for Windows Multimedia Class Scheduler Service (MMCSS) thread registration.
+/// Tells the Windows scheduler & DWM to prioritize this thread during heavy background
+/// load such as Discord screen-share encoding.
+pub struct MmcssGuard {
+    #[cfg(windows)]
+    handle: usize,
+}
+
+#[cfg(windows)]
+impl Drop for MmcssGuard {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            unsafe {
+                use windows::core::PCSTR;
+                use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+                if let Ok(avrt) = GetModuleHandleA(PCSTR(b"avrt.dll\0".as_ptr())) {
+                    if let Some(func) =
+                        GetProcAddress(avrt, PCSTR(b"AvRevertMmThreadCharacteristics\0".as_ptr()))
+                    {
+                        let revert: extern "system" fn(usize) -> i32 = std::mem::transmute(func);
+                        let _ = revert(self.handle);
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn register_mmcss_thread(task_name: &str) -> MmcssGuard {
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCSTR;
+        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
+
+        let mut handle = 0usize;
+        if let Ok(avrt) = LoadLibraryA(PCSTR(b"avrt.dll\0".as_ptr())) {
+            if let Some(func) =
+                GetProcAddress(avrt, PCSTR(b"AvSetMmThreadCharacteristicsW\0".as_ptr()))
+            {
+                let set_chars: extern "system" fn(*const u16, *mut u32) -> usize =
+                    std::mem::transmute(func);
+                let wide: Vec<u16> = std::ffi::OsStr::new(task_name)
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let mut task_index = 0u32;
+                handle = set_chars(wide.as_ptr(), &mut task_index);
+                if handle != 0 {
+                    if let Some(prio_fn) =
+                        GetProcAddress(avrt, PCSTR(b"AvSetMmThreadPriority\0".as_ptr()))
+                    {
+                        let set_prio: extern "system" fn(usize, i32) -> i32 =
+                            std::mem::transmute(prio_fn);
+                        // AVRT_PRIORITY_HIGH = 1
+                        let _ = set_prio(handle, 1);
+                    }
+                }
+            }
+        }
+        MmcssGuard { handle }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = task_name;
+        MmcssGuard {}
     }
 }
 
@@ -84,7 +203,9 @@ pub fn apply_windows_dark_titlebar() {
     unsafe {
         use std::mem::size_of;
         use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
-        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+        use windows::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        };
         use windows::Win32::System::Threading::GetCurrentProcessId;
         use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId};
 
@@ -93,11 +214,17 @@ pub fn apply_windows_dark_titlebar() {
             let mut win_pid = 0u32;
             GetWindowThreadProcessId(hwnd, Some(&mut win_pid));
             if win_pid == target_pid {
-                let dark: BOOL = BOOL(1);
+                let enable: BOOL = BOOL(1);
                 let _ = DwmSetWindowAttribute(
                     hwnd,
                     DWMWA_USE_IMMERSIVE_DARK_MODE,
-                    &dark as *const BOOL as *const _,
+                    &enable as *const BOOL as *const _,
+                    size_of::<BOOL>() as u32,
+                );
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_TRANSITIONS_FORCEDISABLED,
+                    &enable as *const BOOL as *const _,
                     size_of::<BOOL>() as u32,
                 );
             }

@@ -91,11 +91,21 @@ void main() {
 }
 "#;
 
+/// Wrapper around `glow::Fence` (`GLsync` raw pointer).
+/// Safe to mark `Send` because `VideoGpuRenderer` is only ever accessed on the OpenGL UI thread
+/// inside `egui_glow::CallbackFn` and `on_exit`.
+struct SendFence(glow::Fence);
+unsafe impl Send for SendFence {}
+
 pub struct VideoGpuRenderer {
     program: glow::Program,
     vao: glow::VertexArray,
     tex_primary: glow::Texture,
     tex_uv: glow::Texture,
+    pbo_primary: [glow::Buffer; 2],
+    pbo_uv: [glow::Buffer; 2],
+    pbo_index: usize,
+    prev_fence: Option<SendFence>,
     tex_width: u32,
     tex_height: u32,
     tex_format: Option<PixelFormat>,
@@ -139,12 +149,24 @@ impl VideoGpuRenderer {
             let vao = gl.create_vertex_array().map_err(|e| e.to_string())?;
             let tex_primary = create_linear_texture(gl)?;
             let tex_uv = create_linear_texture(gl)?;
+            let pbo_primary = [
+                gl.create_buffer().map_err(|e| e.to_string())?,
+                gl.create_buffer().map_err(|e| e.to_string())?,
+            ];
+            let pbo_uv = [
+                gl.create_buffer().map_err(|e| e.to_string())?,
+                gl.create_buffer().map_err(|e| e.to_string())?,
+            ];
 
             Ok(Self {
                 program,
                 vao,
                 tex_primary,
                 tex_uv,
+                pbo_primary,
+                pbo_uv,
+                pbo_index: 0,
+                prev_fence: None,
                 tex_width: 0,
                 tex_height: 0,
                 tex_format: None,
@@ -183,13 +205,34 @@ impl VideoGpuRenderer {
         }
 
         unsafe {
-            if let Ok(frame) = shared_frame.lock() {
-                if frame.width > 0 && frame.height > 0 && frame.frame_id != self.last_frame_id {
+            // Cap GPU in-flight frames to 1.
+            // When Discord WGC / NVENC contends for the GPU or DWM surface, WGL drivers can
+            // queue 2-3 frames ahead (adding 16-50ms of input lag). Waiting on the previous
+            // frame's fence *before* grabbing the latest capture frame prevents render-ahead
+            // backlog and automatically skips any stale intermediate frame.
+            if let Some(SendFence(fence)) = self.prev_fence.take() {
+                gl.client_wait_sync(fence, glow::SYNC_FLUSH_COMMANDS_BIT, 16_000_000);
+                gl.delete_sync(fence);
+            }
+
+            // Grab the latest captured frame with a nanosecond lock (never hold the mutex across GL calls).
+            let pending_frame = shared_frame.lock().ok().and_then(|s| {
+                if s.frame_id != self.last_frame_id {
+                    s.latest.as_ref().map(|f| (Arc::clone(f), s.frame_id))
+                } else {
+                    None
+                }
+            });
+
+            if let Some((frame, frame_id)) = pending_frame {
+                if frame.width > 0 && frame.height > 0 {
                     let realloc = self.tex_width != frame.width
                         || self.tex_height != frame.height
                         || self.tex_format != Some(frame.format);
                     let w = frame.width as usize;
                     let h = frame.height as usize;
+                    let pbo_p = self.pbo_primary[self.pbo_index];
+                    let pbo_u = self.pbo_uv[self.pbo_index];
 
                     match frame.format {
                         PixelFormat::Bgra if frame.data.len() >= w * h * 4 => {
@@ -197,8 +240,9 @@ impl VideoGpuRenderer {
                             gl.bind_texture(glow::TEXTURE_2D, Some(self.tex_primary));
                             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
                             set_tex_filter(gl, glow::LINEAR as i32);
-                            upload_2d(
+                            upload_2d_pbo(
                                 gl,
+                                pbo_p,
                                 realloc,
                                 glow::RGBA8 as i32,
                                 frame.width as i32,
@@ -209,7 +253,8 @@ impl VideoGpuRenderer {
                             self.tex_width = frame.width;
                             self.tex_height = frame.height;
                             self.tex_format = Some(PixelFormat::Bgra);
-                            self.last_frame_id = frame.frame_id;
+                            self.last_frame_id = frame_id;
+                            self.pbo_index ^= 1;
                         }
                         PixelFormat::Yuy2 if frame.data.len() >= w * h * 2 => {
                             gl.active_texture(glow::TEXTURE0);
@@ -217,8 +262,9 @@ impl VideoGpuRenderer {
                             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
                             // Nearest prevents blending Y0 and Y1 across macro-pixels
                             set_tex_filter(gl, glow::NEAREST as i32);
-                            upload_2d(
+                            upload_2d_pbo(
                                 gl,
+                                pbo_p,
                                 realloc,
                                 glow::RGBA8 as i32,
                                 (frame.width / 2) as i32,
@@ -229,7 +275,8 @@ impl VideoGpuRenderer {
                             self.tex_width = frame.width;
                             self.tex_height = frame.height;
                             self.tex_format = Some(PixelFormat::Yuy2);
-                            self.last_frame_id = frame.frame_id;
+                            self.last_frame_id = frame_id;
+                            self.pbo_index ^= 1;
                         }
                         PixelFormat::Nv12
                             if frame.data.len() >= w * h + (w / 2) * (h / 2) * 2 =>
@@ -241,8 +288,9 @@ impl VideoGpuRenderer {
                             gl.active_texture(glow::TEXTURE0);
                             gl.bind_texture(glow::TEXTURE_2D, Some(self.tex_primary));
                             set_tex_filter(gl, glow::LINEAR as i32);
-                            upload_2d(
+                            upload_2d_pbo(
                                 gl,
+                                pbo_p,
                                 realloc,
                                 glow::R8 as i32,
                                 frame.width as i32,
@@ -254,8 +302,9 @@ impl VideoGpuRenderer {
                             gl.active_texture(glow::TEXTURE1);
                             gl.bind_texture(glow::TEXTURE_2D, Some(self.tex_uv));
                             set_tex_filter(gl, glow::LINEAR as i32);
-                            upload_2d(
+                            upload_2d_pbo(
                                 gl,
+                                pbo_u,
                                 realloc,
                                 glow::RG8 as i32,
                                 (frame.width / 2) as i32,
@@ -267,10 +316,16 @@ impl VideoGpuRenderer {
                             self.tex_width = frame.width;
                             self.tex_height = frame.height;
                             self.tex_format = Some(PixelFormat::Nv12);
-                            self.last_frame_id = frame.frame_id;
+                            self.last_frame_id = frame_id;
+                            self.pbo_index ^= 1;
                         }
                         _ => {}
                     }
+                }
+
+                // Recycle buffer if a newer frame already replaced it during upload
+                if let Ok(mut s) = shared_frame.lock() {
+                    s.recycle_frame(frame);
                 }
             }
 
@@ -350,11 +405,27 @@ impl VideoGpuRenderer {
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.bind_vertex_array(None);
             gl.use_program(None);
+
+            // Place a fence after video draw and flush immediately so the GPU starts work
+            // right away and the next frame cannot pile up ahead of this one.
+            if let Ok(fence) = gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0) {
+                self.prev_fence = Some(SendFence(fence));
+            }
+            gl.flush();
         }
     }
 
-    pub fn destroy(&self, gl: &glow::Context) {
+    pub fn destroy(&mut self, gl: &glow::Context) {
         unsafe {
+            if let Some(SendFence(fence)) = self.prev_fence.take() {
+                gl.delete_sync(fence);
+            }
+            for pbo in self.pbo_primary {
+                gl.delete_buffer(pbo);
+            }
+            for pbo in self.pbo_uv {
+                gl.delete_buffer(pbo);
+            }
             gl.delete_texture(self.tex_primary);
             gl.delete_texture(self.tex_uv);
             gl.delete_vertex_array(self.vao);
@@ -386,8 +457,9 @@ unsafe fn set_tex_filter(gl: &glow::Context, filter: i32) {
     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, filter);
 }
 
-unsafe fn upload_2d(
+unsafe fn upload_2d_pbo(
     gl: &glow::Context,
+    pbo: glow::Buffer,
     realloc: bool,
     internal_fmt: i32,
     w: i32,
@@ -395,6 +467,16 @@ unsafe fn upload_2d(
     fmt: u32,
     bytes: &[u8],
 ) {
+    gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, Some(pbo));
+    // Orphan previous PBO storage so the GL driver allocates a fresh DMA block
+    // without stalling on any in-flight texture read from the previous frame.
+    gl.buffer_data_size(
+        glow::PIXEL_UNPACK_BUFFER,
+        bytes.len() as i32,
+        glow::STREAM_DRAW,
+    );
+    gl.buffer_sub_data_u8_slice(glow::PIXEL_UNPACK_BUFFER, 0, bytes);
+
     if realloc {
         gl.tex_image_2d(
             glow::TEXTURE_2D,
@@ -405,7 +487,7 @@ unsafe fn upload_2d(
             0,
             fmt,
             glow::UNSIGNED_BYTE,
-            glow::PixelUnpackData::Slice(Some(bytes)),
+            glow::PixelUnpackData::BufferOffset(0),
         );
     } else {
         gl.tex_sub_image_2d(
@@ -417,9 +499,12 @@ unsafe fn upload_2d(
             h,
             fmt,
             glow::UNSIGNED_BYTE,
-            glow::PixelUnpackData::Slice(Some(bytes)),
+            glow::PixelUnpackData::BufferOffset(0),
         );
     }
+
+    // Critical: unbind PIXEL_UNPACK_BUFFER so egui_glow's own texture uploads remain unaffected.
+    gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
 }
 
 unsafe fn compile_shader(

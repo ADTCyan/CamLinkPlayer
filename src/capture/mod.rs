@@ -54,30 +54,71 @@ pub struct VideoTelemetry {
     pub frame_time_ms: f32,
 }
 
-pub struct SharedFrame {
+pub struct CapturedFrame {
     pub width: u32,
     pub height: u32,
     pub format: PixelFormat,
     pub data: Vec<u8>,
+}
+
+pub struct SharedFrame {
+    pub latest: Option<Arc<CapturedFrame>>,
     pub frame_id: u64,
     pub telemetry: VideoTelemetry,
     pub supported_modes: Vec<CaptureMode>,
     pub error: Option<String>,
     pub disconnected: bool,
+    recycle_pool: Vec<Vec<u8>>,
 }
 
 impl Default for SharedFrame {
     fn default() -> Self {
         Self {
-            width: 0,
-            height: 0,
-            format: PixelFormat::Bgra,
-            data: Vec::new(),
+            latest: None,
             frame_id: 0,
             telemetry: VideoTelemetry::default(),
             supported_modes: Vec::new(),
             error: None,
             disconnected: false,
+            recycle_pool: Vec::with_capacity(2),
+        }
+    }
+}
+
+impl SharedFrame {
+    /// Publishes a newly captured frame and returns a recycled buffer for the capture thread
+    /// to reuse on the next frame (zero allocations in steady state).
+    pub fn publish_frame(
+        &mut self,
+        width: u32,
+        height: u32,
+        format: PixelFormat,
+        data: Vec<u8>,
+    ) -> Vec<u8> {
+        let prev = self.latest.replace(Arc::new(CapturedFrame {
+            width,
+            height,
+            format,
+            data,
+        }));
+        self.frame_id = self.frame_id.wrapping_add(1);
+        self.telemetry.width = width;
+        self.telemetry.height = height;
+
+        if let Some(old_arc) = prev {
+            if let Ok(old_frame) = Arc::try_unwrap(old_arc) {
+                return old_frame.data;
+            }
+        }
+        self.recycle_pool.pop().unwrap_or_default()
+    }
+
+    /// Returns a buffer from a finished renderer frame back to the pool if no longer shared.
+    pub fn recycle_frame(&mut self, frame: Arc<CapturedFrame>) {
+        if self.recycle_pool.len() < 2 {
+            if let Ok(owned) = Arc::try_unwrap(frame) {
+                self.recycle_pool.push(owned.data);
+            }
         }
     }
 }
@@ -173,13 +214,12 @@ impl VideoCapture {
         }
     }
 
-    pub fn snapshot_frame(&self) -> Option<(u32, u32, PixelFormat, Vec<u8>)> {
+    pub fn snapshot_frame(&self) -> Option<Arc<CapturedFrame>> {
         let s = self.shared.lock().unwrap();
-        if s.width > 0 && s.height > 0 && !s.data.is_empty() {
-            Some((s.width, s.height, s.format, s.data.clone()))
-        } else {
-            None
-        }
+        s.latest
+            .as_ref()
+            .filter(|f| f.width > 0 && f.height > 0 && !f.data.is_empty())
+            .cloned()
     }
 }
 
