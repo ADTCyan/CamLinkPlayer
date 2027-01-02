@@ -142,17 +142,12 @@ pub fn apply_windows_dark_titlebar() {
     }
 }
 
-/// Toggles DWM-composited borderless fullscreen on Windows.
+/// Toggles exact-bounds borderless fullscreen on Windows.
 ///
-/// Standard `winit` borderless fullscreen sizes the OpenGL (WGL) window to the exact
-/// monitor scanout rectangle and calls `ITaskbarList2::MarkFullscreenWindow`, which causes
-/// NVIDIA/AMD OpenGL ICD drivers to bypass DWM composition (Direct Flip / Exclusive mode).
-/// When DWM is bypassed, Discord and Windows Graphics Capture (WGC) stop receiving new
-/// window frames and the stream freezes on the last frame.
-///
-/// Extending the borderless window by 1 pixel onto a non-adjacent monitor edge keeps the
-/// OpenGL surface strictly inside DWM composition (fixing Discord/OBS window capture)
-/// while hiding the taskbar and avoiding any visible gap or bleed onto other monitors.
+/// With the native Direct3D 12 (`DXGI_SWAP_EFFECT_FLIP_DISCARD`) swapchain, sizing the
+/// borderless `WS_POPUP` window to the exact monitor rectangle (`rcMonitor`) allows
+/// Windows 10/11 to engage MPO / Independent Flip for minimal latency while remaining
+/// fully compatible with Discord / Windows Graphics Capture (WGC).
 #[cfg(windows)]
 pub fn set_windows_borderless_fullscreen(enable: bool, always_on_top: bool) -> bool {
     win_fullscreen::set_borderless_fullscreen(enable, always_on_top)
@@ -162,10 +157,9 @@ pub fn set_windows_borderless_fullscreen(enable: bool, always_on_top: bool) -> b
 mod win_fullscreen {
     use std::mem::size_of;
     use std::sync::Mutex;
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows::Win32::Graphics::Gdi::{
-        EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
-        MONITOR_DEFAULTTONEAREST,
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -226,54 +220,6 @@ mod win_fullscreen {
         ctx.titled_hwnd.or(ctx.fallback_hwnd)
     }
 
-    unsafe extern "system" fn collect_monitors_cb(
-        _hmon: HMONITOR,
-        _hdc: HDC,
-        lprc: *mut RECT,
-        lparam: LPARAM,
-    ) -> BOOL {
-        if !lprc.is_null() {
-            let list = &mut *(lparam.0 as *mut Vec<RECT>);
-            list.push(*lprc);
-        }
-        BOOL(1)
-    }
-
-    fn compute_dwm_safe_rect(mon: RECT, all_monitors: &[RECT]) -> (i32, i32, i32, i32) {
-        let w = mon.right - mon.left;
-        let h = mon.bottom - mon.top;
-
-        let touches_bottom = all_monitors.iter().any(|r| {
-            *r != mon && r.top == mon.bottom && r.left < mon.right && r.right > mon.left
-        });
-        if !touches_bottom {
-            return (mon.left, mon.top, w, h + 1);
-        }
-
-        let touches_top = all_monitors.iter().any(|r| {
-            *r != mon && r.bottom == mon.top && r.left < mon.right && r.right > mon.left
-        });
-        if !touches_top {
-            return (mon.left, mon.top - 1, w, h + 1);
-        }
-
-        let touches_right = all_monitors.iter().any(|r| {
-            *r != mon && r.left == mon.right && r.top < mon.bottom && r.bottom > mon.top
-        });
-        if !touches_right {
-            return (mon.left, mon.top, w + 1, h);
-        }
-
-        let touches_left = all_monitors.iter().any(|r| {
-            *r != mon && r.right == mon.left && r.top < mon.bottom && r.bottom > mon.top
-        });
-        if !touches_left {
-            return (mon.left - 1, mon.top, w + 1, h);
-        }
-
-        (mon.left, mon.top, w, h + 1)
-    }
-
     pub fn set_borderless_fullscreen(enable: bool, always_on_top: bool) -> bool {
         unsafe {
             let Some(hwnd) = find_main_hwnd() else {
@@ -307,15 +253,8 @@ mod win_fullscreen {
                     });
                 }
 
-                let mut all_monitors: Vec<RECT> = Vec::new();
-                let _ = EnumDisplayMonitors(
-                    None,
-                    None,
-                    Some(collect_monitors_cb),
-                    LPARAM(&mut all_monitors as *mut Vec<RECT> as isize),
-                );
-
-                let (x, y, w, h) = compute_dwm_safe_rect(mi.rcMonitor, &all_monitors);
+                let mon = mi.rcMonitor;
+                let (x, y, w, h) = (mon.left, mon.top, mon.right - mon.left, mon.bottom - mon.top);
 
                 let cur_style = GetWindowLongW(hwnd, GWL_STYLE);
                 let strip_style = (WS_CAPTION
